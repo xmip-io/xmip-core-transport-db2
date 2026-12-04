@@ -4,8 +4,9 @@
 //! declares stays `transport::sql`'s. Whether its connections are guarded by
 //! TLS is declared here, read by `configured::wire`.
 
+use transport::TLS_NAME;
 use transport::sql::accept::ACCEPT;
-use transport::sql::{COLUMN, DATABASE, ENCODING, QUERY, TIMEOUT, TLS, TLS_NAME, USER};
+use transport::sql::{COLUMN, DATABASE, ENCODING, QUERY, TIMEOUT, TLS, USER};
 use xcore::settings::{Applies, Fixed, Kind, Presence, Setting, Settings};
 
 /// Every setting a DB2 Location takes beyond its address, the server's

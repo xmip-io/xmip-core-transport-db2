@@ -153,6 +153,14 @@ impl transport::sql::Wire for Db2 {
         target: "PROBE/PAYLOAD",
     };
 
+    /// A password, the login's, and a client certificate, presented in the
+    /// TLS a connection is guarded by where `tls = true` and the server
+    /// asks for one (`Wire::presenting`); a password alone in a build
+    /// without TLS.
+    #[cfg(feature = "tls")]
+    const FRAMES: &'static [transport::Frame] =
+        &[transport::Frame::Login, transport::Frame::Certificate];
+
     fn dialect() -> &'static Dialect {
         &DB2
     }
@@ -161,12 +169,32 @@ impl transport::sql::Wire for Db2 {
         configured::wire(settings)
     }
 
-    /// `server`, port 50000 where it names none, guarded where asked for.
+    /// Its TLS presenting the certificate `certificate_pem` holds; in the
+    /// clear, itself.
+    #[cfg(feature = "tls")]
+    fn presenting(&self, certificate_pem: &[u8]) -> Result<Self> {
+        let secured = self.secured.as_ref();
+        Ok(Self {
+            secured: secured
+                .map(|guard| guard.presenting(certificate_pem))
+                .transpose()?,
+        })
+    }
+
+    /// Protected where `tls = true`, clear otherwise.
+    #[cfg(feature = "tls")]
+    fn channel(&self) -> transport::Channel {
+        transport::Channel::protected_if(self.secured.is_some())
+    }
+
+    /// `server`, port 50000 where it names none, guarded where asked for;
+    /// the login's password already said by its presenter.
     fn connect(
         &self,
         server: &str,
         database: &str,
         login: &Login,
+        _presenting: Option<&transport::Presenting>,
         timeout: Option<Duration>,
     ) -> Result<Client> {
         let server = net::authority::with_default_port(server, PORT);
@@ -664,5 +692,33 @@ mod tests {
         let taken = session.next_insert().expect("insert").expect("one");
         assert_eq!(taken.bytes, b"UNB+UNOC");
         sender.join().expect("thread").expect("sent");
+    }
+
+    /// A client certificate is presented in the TLS a login is guarded by,
+    /// read as each login starts, and a secret holding none is refused
+    /// without its value said; in the clear there is no handshake to
+    /// present it in (ADR-0019, clause 3, amendment 2026-12-03).
+    #[cfg(feature = "tls")]
+    #[test]
+    fn a_certificate_rides_the_tls_alone_and_one_that_reads_not_is_never_said() {
+        use transport::sql::Wire as _;
+        assert!(Db2Transport::FRAMES.contains(&transport::Frame::Certificate));
+        assert!(
+            Db2::secured(tls::ClientSettings::native())
+                .channel()
+                .is_protected()
+        );
+        assert!(!Db2::default().channel().is_protected());
+        let drawn = transport::secured::Kept::drawn();
+        assert!(
+            Db2::default().presenting(drawn.as_bytes()).is_ok(),
+            "in the clear"
+        );
+        let guarded = Db2::secured(tls::ClientSettings::native());
+        let refused = guarded
+            .presenting(drawn.as_bytes())
+            .err()
+            .expect("no certificate");
+        assert!(!refused.message.contains(&drawn), "{refused}");
     }
 }

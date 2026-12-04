@@ -27,7 +27,12 @@ address names another.
   `tls = true`: TLS from the first byte to the server's TLS port
   (`SSL_SVCENAME`), the certificate checked against the operating system's
   trust store, for `tls_name` where given, as the estate's
-  `tls::ClientSettings` says (ADR-0033). The mechanisms that
+  `tls::ClientSettings` says (ADR-0033); there it presents a Party's or
+  Xmip's own client certificate where the server asks for one (ADR-0019,
+  clause 3, amendments 2026-12-03 and 2026-12-04; `Configured::FRAMES`:
+  `Login`, `Certificate`, which `authenticate/password` and
+  `authenticate/mutual-tls` present), and a Party's password for the user its identity's value
+  names. The mechanisms that
   encrypt the password inside DRDA (`EUSRIDPWD`, 9) key DES or AES with an
   anonymous Diffie-Hellman exchange that authenticates neither side, and IBM
   marks the server's `SERVER_ENCRYPT` deprecated in favor of TLS; they are not
