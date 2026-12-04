@@ -3,7 +3,7 @@
 IBM DB2 transport: one row of a query is one Stream, a send is one INSERT;
 DRDA over TCP with the user ID and password security mechanism, TLS through
 the estate's own behind the `tls` feature. A technology of
-[xmip-core-transport](https://github.com/IlleNilsson/xmip-core-transport).
+[xmip-core-transport](https://github.com/xmip-io/xmip-core-transport).
 A transport only: DB2 is never a Xmip Storage server.
 
 The transport is every SQL technology's, `transport::sql::SqlTransport`, over
@@ -47,7 +47,7 @@ address names another.
 ## Acknowledgement
 
 `accept` is every SQL technology's (`transport::sql::accept`):
-[xmip-core-transport](https://github.com/IlleNilsson/xmip-core-transport)'s
+[xmip-core-transport](https://github.com/xmip-io/xmip-core-transport)'s
 README. On DB2 it is a statement — `DELETE FROM inbox WHERE id = ?`, an
 `UPDATE` of a status column — with the row's name in place of `?`, written as
 DB2's string literal; it runs on the connection kept for the server and

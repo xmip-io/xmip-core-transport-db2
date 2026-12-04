@@ -3,7 +3,7 @@ name = "xmip-core-transport-db2"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-db2"
+repository = "https://github.com/xmip-io/xmip-core-transport-db2"
 description = "IBM DB2 transport: one row of a query is one Stream, a send is one INSERT; DRDA over TCP with the user ID and password security mechanism, TLS behind the tls feature. A xmip-core-transport technology."
 publish.workspace = true
 
