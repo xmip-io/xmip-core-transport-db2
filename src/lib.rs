@@ -260,24 +260,23 @@ mod tests {
 
     #[test]
     fn db2_declares_its_settings_and_reads_through_them() {
-        use xcore::settings::Given;
-        assert_eq!(Db2Transport::SETTINGS.problems(), Vec::<String>::new());
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
-        let given = [
-            text("database", "ORDERS"),
-            text("user", "xmip"),
-            text("timeout", "2s"),
+        use xcore::settings::given;
+        Db2Transport::SETTINGS.assert_sound();
+        let receiving = [
+            given("database", "ORDERS"),
+            given("user", "xmip"),
+            given("timeout", "2s"),
         ];
-        let built = Db2Transport::open("db:50000", Applies::Receive, &given).expect("built");
+        let built = Db2Transport::open("db:50000", Applies::Receive, &receiving).expect("built");
         assert_eq!(built.server(), "db:50000");
         assert_eq!(built.database(), "ORDERS");
         assert_eq!(built.query(), DEFAULT_QUERY);
         assert_eq!(built.timeout(), Some(secs(2)));
         assert_eq!(built.column(), Column::Binary, "bytes unless declared");
         let texts = [
-            text("database", "ORDERS"),
-            text("user", "xmip"),
-            text("column", "text"),
+            given("database", "ORDERS"),
+            given("user", "xmip"),
+            given("column", "text"),
         ];
         let built = Db2Transport::open("db:50000", Applies::Send, &texts).expect("text");
         assert_eq!(
@@ -285,7 +284,7 @@ mod tests {
             Column::Text(Form::Utf8),
             "utf-8 unless named"
         );
-        let Err(refused) = Db2Transport::open("db:50000", Applies::Send, &given[1..]) else {
+        let Err(refused) = Db2Transport::open("db:50000", Applies::Send, &receiving[1..]) else {
             panic!("database is required");
         };
         assert!(
@@ -654,12 +653,12 @@ mod tests {
     fn a_send_crosses_tls_whole() {
         use provision::{Order, Purpose, Source};
         use provision_self_signed::{SETTINGS, SelfSigned, TECHNOLOGY};
-        use xcore::settings::Given;
+        use xcore::settings::given;
 
         let given = [
-            ("source".to_string(), Given::Text(TECHNOLOGY.to_string())),
-            ("names".to_string(), Given::Text("localhost".to_string())),
-            ("lifetime".to_string(), Given::Text("1h".to_string())),
+            given("source", TECHNOLOGY),
+            given("names", "localhost"),
+            given("lifetime", "1h"),
         ];
         let read = provision::read("node", &given, &[SETTINGS]).expect("read");
         let names = vec!["localhost".to_string()];
