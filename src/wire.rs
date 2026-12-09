@@ -18,7 +18,7 @@ use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 
 use codec::writer::ByteWriter;
-use transport::error::{Result, TransportError, classify, protocol_error};
+use transport::error::{Result, classify, fitting, protocol_error};
 
 use crate::ddm::{Object, objects};
 
@@ -154,14 +154,10 @@ fn length(width: usize, piece: &[u8], continued: bool) -> Result<u16> {
     if continued {
         return Ok(0xFFFF);
     }
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "a TryFromIntError says only that the number did not fit, as the message does"
-    )]
-    let length = u16::try_from(width.saturating_add(piece.len())).map_err(|_| {
-        TransportError::permanent("a DSS segment past what its two-byte length counts")
-    })?;
-    Ok(length)
+    fitting(
+        width.saturating_add(piece.len()),
+        "a DSS segment past what its two-byte length counts",
+    )
 }
 
 /// One connection's two directions and the socket under them.

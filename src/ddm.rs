@@ -9,7 +9,7 @@
 
 use codec::cursor::Cursor;
 use codec::writer::ByteWriter;
-use transport::error::{Result, protocol_error};
+use transport::error::{Result, fitting, protocol_error};
 
 /// The most an object's two-byte length says: what does not fit goes
 /// extended.
@@ -127,12 +127,7 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<Object>> {
                     for byte in cursor.take(width)? {
                         carried = carried << 8 | u64::from(*byte);
                     }
-                    #[expect(
-                        clippy::map_err_ignore,
-                        reason = "a TryFromIntError says only that the number did not fit, as the message does"
-                    )]
-                    let carried = usize::try_from(carried)
-                        .map_err(|_| protocol_error("a DDM length past this machine"))?;
+                    let carried = fitting(carried, "a DDM length past this machine")?;
                     cursor.take(carried)?
                 }
                 _ => {

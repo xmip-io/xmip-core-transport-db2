@@ -4,7 +4,7 @@
 //! *SQLSTTGRP*). Written by the client, read by the far end.
 
 use codec::writer::ByteWriter;
-use transport::error::{Result, TransportError, protocol_error};
+use transport::error::{Result, fitting, protocol_error};
 
 use crate::codepoint::SQLSTT;
 use crate::ddm::Object;
@@ -14,16 +14,10 @@ use crate::ddm::Object;
 /// # Errors
 /// A statement longer than its four-byte length says.
 pub fn statement(sql: &str) -> Result<Object> {
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "a TryFromIntError says only that the number did not fit, as the message does"
-    )]
-    let length = u32::try_from(sql.len()).map_err(|_| {
-        TransportError::permanent(format!(
-            "a statement of {} bytes, more than its four-byte length says",
-            sql.len()
-        ))
-    })?;
+    let length = fitting(
+        sql.len(),
+        "a statement longer than its four-byte length says",
+    )?;
     // The null indicator and the length before, the null string after.
     let mut data = Vec::with_capacity(sql.len().saturating_add(6));
     data.byte(0).u32_be(length).bytes(sql.as_bytes()).byte(0xFF);
