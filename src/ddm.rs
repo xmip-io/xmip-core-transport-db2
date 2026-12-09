@@ -48,7 +48,7 @@ impl Object {
     /// This object as it travels.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.data.len() + 2 * HEADER);
+        let mut out = Vec::with_capacity(self.data.len().saturating_add(2 * HEADER));
         put(&mut out, self.codepoint, &self.data);
         out
     }
@@ -86,7 +86,7 @@ impl Object {
 /// two bytes cannot say its length: in four bytes, or in eight, the widest
 /// DDM has, where four cannot.
 pub fn put(out: &mut Vec<u8>, codepoint: u16, data: &[u8]) {
-    match u16::try_from(data.len() + HEADER) {
+    match u16::try_from(data.len().saturating_add(HEADER)) {
         Ok(length) if usize::from(length) <= MOST => {
             out.u16_be(length).u16_be(codepoint);
         }
@@ -127,6 +127,10 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<Object>> {
                     for byte in cursor.take(width)? {
                         carried = carried << 8 | u64::from(*byte);
                     }
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "a TryFromIntError says only that the number did not fit, as the message does"
+                    )]
                     let carried = usize::try_from(carried)
                         .map_err(|_| protocol_error("a DDM length past this machine"))?;
                     cursor.take(carried)?
@@ -146,6 +150,7 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<Object>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn an_object_and_its_parameters_round_trip_short_and_extended() {
@@ -162,8 +167,8 @@ mod tests {
         assert_eq!(objects(&written).expect("extended"), [long]);
         let streamed = [&[0x80, 0x04, 0x24, 0x1B][..], &[1, 2, 3]].concat();
         assert_eq!(objects(&streamed).expect("to the end")[0].data, [1, 2, 3]);
-        assert!(objects(&[0, 2, 0, 0]).is_err(), "shorter than its header");
-        assert!(objects(&[0, 9, 0, 0, 1]).is_err(), "past the end");
+        assert_matches!(objects(&[0, 2, 0, 0]), Err(_), "shorter than its header");
+        assert_matches!(objects(&[0, 9, 0, 0, 1]), Err(_), "past the end");
     }
 
     #[test]

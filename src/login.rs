@@ -248,13 +248,14 @@ fn opened(reply: &Object) -> Accessed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_name_is_padded_and_the_answers_are_judged() {
         assert_eq!(padded("SAMPLE").expect("short"), "SAMPLE            ");
-        assert!(padded(&"D".repeat(19)).is_err());
+        assert_matches!(padded(&"D".repeat(19)), Err(_));
         let offered = Object::of(ACCSECRD, &[(SECMEC, &[0, 9, 0, 3])]);
-        assert!(mechanisms(&offered).is_ok());
+        assert_matches!(mechanisms(&offered), Ok(()));
         let refused = Object::of(ACCSECRD, &[(SECMEC, &[0, 9])]);
         assert!(
             mechanisms(&refused)

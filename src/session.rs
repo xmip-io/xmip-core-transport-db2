@@ -170,11 +170,13 @@ impl Session {
             };
             let mut reply = Chain::new();
             let mut event = None;
-            for (at, dss) in requests.iter().enumerate() {
+            let mut rest = requests.as_slice();
+            while let Some((dss, after)) = rest.split_first() {
+                rest = after;
                 let Some(command) = dss.objects.first().filter(|_| dss.kind != OBJECT) else {
                     continue;
                 };
-                let carried = requests[at + 1..]
+                let carried = after
                     .iter()
                     .take_while(|next| next.kind == OBJECT && next.correlation == dss.correlation)
                     .flat_map(|next| &next.objects)

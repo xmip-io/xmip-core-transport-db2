@@ -103,11 +103,12 @@ impl Sqlca {
         let mixed = counted(cursor)?;
         let single = counted(cursor)?;
         let tokens = if mixed.is_empty() { single } else { mixed };
-        area.tokens = tokens
-            .split(|&byte| byte == 0xFF)
-            .map(String::from_utf8_lossy)
-            .collect::<Vec<_>>()
-            .join(", ");
+        for (at, token) in tokens.split(|&byte| byte == 0xFF).enumerate() {
+            if at > 0 {
+                area.tokens.push_str(", ");
+            }
+            area.tokens.push_str(&String::from_utf8_lossy(token));
+        }
         if cursor.peek() == Some(0xFF) {
             cursor.advance(1);
         }
@@ -121,9 +122,8 @@ impl Sqlca {
     pub fn encode(&self, endian: Endian) -> Vec<u8> {
         let mut out = vec![0];
         out.extend_from_slice(&endian.i32_bytes(self.code));
-        let mut state = self.state.clone().into_bytes();
-        state.resize(5, b' ');
-        out.extend_from_slice(&state[..5]);
+        // `SQLSTATE` is five characters: cut or padded to them.
+        out.extend(self.state.bytes().chain(std::iter::repeat(b' ')).take(5));
         out.extend_from_slice(b"XMIPDB2 ");
         out.push(0);
         for errd in self.errd {
@@ -132,7 +132,8 @@ impl Sqlca {
         out.extend_from_slice(&[b' '; 11]);
         for counted in [&b""[..], self.tokens.as_bytes(), b""] {
             let length = u16::try_from(counted.len()).unwrap_or(u16::MAX);
-            out.u16_be(length).bytes(&counted[..usize::from(length)]);
+            let kept = counted.get(..usize::from(length)).unwrap_or(counted);
+            out.u16_be(length).bytes(kept);
         }
         out.push(0xFF);
         out
@@ -168,6 +169,7 @@ pub fn sql_error(code: i32, state: &str, tokens: &str) -> TransportError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn an_area_round_trips_in_either_order_and_null_is_success() {
@@ -191,7 +193,7 @@ mod tests {
                 .message
                 .contains("-204 (SQLSTATE 42704): DB2INST1.INBOX")
         );
-        assert!(Sqlca::new(100, "02000", "").error().is_none());
+        assert_matches!(Sqlca::new(100, "02000", "").error(), None);
         assert!(sql_error(-911, "40001", "2").retryable);
         assert!(sql_error(-30081, "08001", "").retryable);
         assert_eq!(Endian::of("QTDSQLX86 "), Endian::Little);

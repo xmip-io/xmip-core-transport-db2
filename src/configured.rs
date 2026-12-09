@@ -17,7 +17,7 @@ cfg_select! {
             clippy::unnecessary_wraps,
             reason = "one signature for both builds: the build without tls refuses `tls`"
         )]
-        pub fn wire(settings: &Read) -> Result<Db2> {
+        pub(crate) fn wire(settings: &Read) -> Result<Db2> {
             Ok(transport::sql::client_tls(settings).map_or_else(Db2::default, Db2::secured))
         }
     }
@@ -26,7 +26,7 @@ cfg_select! {
         ///
         /// # Errors
         /// `tls` asked of a build that carries no TLS.
-        pub fn wire(settings: &Read) -> Result<Db2> {
+        pub(crate) fn wire(settings: &Read) -> Result<Db2> {
             if settings.optional_boolean(TLS) == Some(true) {
                 return Err(transport::TransportError::permanent(
                     "TLS needs the db2 transport built with its tls feature",

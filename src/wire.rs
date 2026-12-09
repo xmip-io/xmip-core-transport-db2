@@ -18,7 +18,7 @@ use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 
 use codec::writer::ByteWriter;
-use transport::error::{Result, classify, protocol_error};
+use transport::error::{Result, TransportError, classify, protocol_error};
 
 use crate::ddm::{Object, objects};
 
@@ -65,10 +65,14 @@ impl Chain {
         Self::default()
     }
 
-    /// A command, on the next correlator.
+    /// A command, on the next correlator; a chain never holds the 65 535
+    /// commands that would exhaust them.
     #[must_use]
     pub fn request(mut self, object: &Object) -> Self {
-        let next = self.written.last().map_or(1, |(_, last, _)| last + 1);
+        let next = self
+            .written
+            .last()
+            .map_or(1, |(_, last, _)| last.saturating_add(1));
         self.written.push((REQUEST, next, object.encode()));
         self
     }
@@ -95,11 +99,14 @@ impl Chain {
     }
 
     /// The chain as it travels.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    ///
+    /// # Errors
+    /// Never in practice: each segment is cut to what its length counts.
+    pub fn encode(&self) -> Result<Vec<u8>> {
         let mut out = Vec::new();
-        for (at, (kind, correlation, payload)) in self.written.iter().enumerate() {
-            let next = self.written.get(at + 1);
+        let mut written = self.written.iter().peekable();
+        while let Some((kind, correlation, payload)) = written.next() {
+            let next = written.peek();
             let mut format = *kind;
             if next.is_some() {
                 format |= CHAINED;
@@ -107,37 +114,54 @@ impl Chain {
             if next.is_some_and(|(_, following, _)| following == correlation) {
                 format |= SAME_CORRELATOR;
             }
-            frame(&mut out, format, *correlation, payload);
+            frame(&mut out, format, *correlation, payload)?;
         }
-        out
+        Ok(out)
     }
 }
 
 /// One DSS appended to `out`, cut into segments where it is long.
-fn frame(out: &mut Vec<u8>, format: u8, correlation: u16, payload: &[u8]) {
-    let first = payload.len().min(SEGMENT - HEADER);
-    let mut rest = &payload[first..];
-    out.u16_be(length(HEADER + first, !rest.is_empty()))
+///
+/// # Errors
+/// A segment past what its two-byte length counts, which this cut never
+/// makes.
+fn frame(out: &mut Vec<u8>, format: u8, correlation: u16, payload: &[u8]) -> Result<()> {
+    let (first, mut rest) = payload
+        .split_at_checked(SEGMENT - HEADER)
+        .unwrap_or((payload, &[]));
+    out.u16_be(length(HEADER, first, !rest.is_empty())?)
         .byte(MAGIC)
         .byte(format)
         .u16_be(correlation)
-        .bytes(&payload[..first]);
+        .bytes(first);
     while !rest.is_empty() {
-        let piece = rest.len().min(SEGMENT - SEGMENT_HEADER);
-        let more = rest.len() > piece;
-        out.u16_be(length(SEGMENT_HEADER + piece, more))
-            .bytes(&rest[..piece]);
-        rest = &rest[piece..];
+        let (piece, after) = rest
+            .split_at_checked(SEGMENT - SEGMENT_HEADER)
+            .unwrap_or((rest, &[]));
+        out.u16_be(length(SEGMENT_HEADER, piece, !after.is_empty())?)
+            .bytes(piece);
+        rest = after;
     }
+    Ok(())
 }
 
-/// A segment's length field: its length, at most [`SEGMENT`] as `frame`
-/// cuts it, or the continued mark.
-fn length(carried: usize, continued: bool) -> u16 {
+/// A segment's length field: its header of `width` and `piece`, at most
+/// [`SEGMENT`] as `frame` cuts it, or the continued mark.
+///
+/// # Errors
+/// A segment past what the two bytes count.
+fn length(width: usize, piece: &[u8], continued: bool) -> Result<u16> {
     if continued {
-        return 0xFFFF;
+        return Ok(0xFFFF);
     }
-    u16::try_from(carried).expect("a segment should hold at most SEGMENT bytes, as frame cuts it")
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a TryFromIntError says only that the number did not fit, as the message does"
+    )]
+    let length = u16::try_from(width.saturating_add(piece.len())).map_err(|_| {
+        TransportError::permanent("a DSS segment past what its two-byte length counts")
+    })?;
+    Ok(length)
 }
 
 /// One connection's two directions and the socket under them.
@@ -195,7 +219,7 @@ impl Wire {
     /// Where the connection broke.
     pub fn send(&mut self, chain: &Chain) -> Result<()> {
         self.writer
-            .write_all(&chain.encode())
+            .write_all(&chain.encode()?)
             .map_err(|e| classify("writing a DSS chain", &e))?;
         self.writer
             .flush()
@@ -269,12 +293,10 @@ impl Wire {
         let carried = whole
             .checked_sub(width)
             .ok_or_else(|| protocol_error(format!("a DSS segment of {whole} bytes")))?;
-        *total += carried;
-        if *total > net::MAX_BODY {
-            return Err(protocol_error(
-                "a DSS chain past the ceiling a connection is read for",
-            ));
-        }
+        *total = total
+            .checked_add(carried)
+            .ok_or_else(|| protocol_error("a DSS chain past what this machine addresses"))?;
+        net::ceiling::within(*total, net::MAX_BODY, "Xmip reads in one DSS chain")?;
         let mut bytes = vec![0u8; carried];
         self.exact(&mut bytes, "a DSS")?;
         Ok(bytes)
@@ -300,7 +322,8 @@ mod tests {
             .request(&command)
             .object(&statement)
             .request(&commit)
-            .encode();
+            .encode()
+            .expect("encoded");
         assert_eq!(&written[..6], &[0, 11, 0xD0, 0x51, 0, 1], "chained, same");
         assert_eq!(&written[11..17], &[0, 11, 0xD0, 0x43, 0, 1], "chained");
         assert_eq!(&written[22..28], &[0, 10, 0xD0, 0x01, 0, 2], "the end");

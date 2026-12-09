@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A wire parser: what a Party sends is read with checked arithmetic and
+// checked indexing (learn-rust-design.md rule 13).
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Streams that arrive as rows of an IBM DB2 database. One row is one
 //! Stream: the last column of a configured query is what Xmip carries, the
@@ -388,7 +391,7 @@ mod tests {
             event,
             Event::Selected("SELECT id, kind, payload FROM inbox ORDER BY id".into())
         );
-        assert!(session.next_event().expect("ended").is_none());
+        assert_matches!(session.next_event().expect("ended"), None);
         let mut session = accept_one(&far_end, &listener)
             .expect("the text column")
             .with_table(&["ID", "PAYLOAD"], &[&[Some("43"), Some("fffe")]]);
@@ -609,7 +612,8 @@ mod tests {
         let offer = Chain::new()
             .reply(REPLY, 1, &Object::new(EXCSATRD, Vec::new()))
             .reply(REPLY, 2, &Object::of(ACCSECRD, &[(SECMEC, &[0, 9])]))
-            .encode();
+            .encode()
+            .expect("encoded");
         std::thread::spawn(move || {
             for answer in [offer, b"HTTP/1.1 400 Bad Request\r\n\r\n".to_vec()] {
                 let (mut stream, _) = listener.accept().expect("accept");
@@ -629,7 +633,7 @@ mod tests {
         let error = near.connect().expect_err("mechanism 9 only");
         assert!(!error.retryable);
         assert!(error.message.contains("USRIDPWD"), "{}", error.message);
-        assert!(near.connect().is_err(), "not the protocol");
+        assert_matches!(near.connect(), Err(_), "not the protocol");
     }
 
     #[test]
@@ -649,7 +653,7 @@ mod tests {
     fn the_loopback_returns_the_edge_and_sized_payloads_whole() {
         let pair = Db2Transport::loopback();
         for (name, payload) in edge_payloads().into_iter().chain(sized_payloads()) {
-            assert!(pair.refuses(&payload).is_none(), "{name}");
+            assert_matches!(pair.refuses(&payload), None, "{name}");
             let arrived = pair.round(&payload).expect(name);
             assert_eq!(arrived.bytes, payload, "{name}");
         }
@@ -716,8 +720,9 @@ mod tests {
         );
         assert!(!Db2::default().channel().is_protected());
         let drawn = transport::secured::Kept::drawn();
-        assert!(
-            Db2::default().presenting(drawn.as_bytes()).is_ok(),
+        assert_matches!(
+            Db2::default().presenting(drawn.as_bytes()),
+            Ok(_),
             "in the clear"
         );
         let guarded = Db2::secured(tls::ClientSettings::native());

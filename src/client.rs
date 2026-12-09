@@ -258,9 +258,13 @@ pub fn failure(objects: &[Object], endian: Endian) -> Option<TransportError> {
         .iter()
         .filter(|object| matches!(object.codepoint, SQLCARD | SQLDARD));
     for object in areas {
-        let read = Sqlca::read(&mut codec::cursor::Cursor::new(&object.data), endian);
-        if let Some(failed) = read.ok().flatten().and_then(|area| area.error()) {
-            return Some(failed);
+        let failed = match Sqlca::read(&mut codec::cursor::Cursor::new(&object.data), endian) {
+            Ok(area) => area.and_then(|area| area.error()),
+            // An area that cannot be read is itself the failure.
+            Err(unread) => Some(unread),
+        };
+        if failed.is_some() {
+            return failed;
         }
     }
     let message = objects.iter().find(|object| object.severity() >= 8)?;
@@ -298,6 +302,7 @@ fn named(codepoint: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_failure_is_the_area_first_then_the_message() {
@@ -316,6 +321,8 @@ mod tests {
             alone.message
         );
         let fine = Object::new(SQLCARD, vec![0xFF]);
-        assert!(failure(&[fine], endian).is_none());
+        assert_matches!(failure(&[fine], endian), None);
+        let unread = failure(&[Object::new(SQLCARD, vec![0x00])], endian).expect("unreadable");
+        assert!(!unread.retryable, "{unread}");
     }
 }
