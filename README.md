@@ -1,6 +1,6 @@
 # xmip-core-transport-db2
 
-IBM DB2 over the Distributed Relational Database Architecture (DRDA) on the Transmission Control Protocol (TCP): one row of a query is one Stream. A Receive Location runs its query and hands each row up, consuming it by its `accept` statement once the runtime has accepted it; a Send Location inserts the Stream as one column of one row. A technology of [xmip-core-transport](https://github.com/xmip-io/xmip-core-transport). A transport only: DB2 is never an Xmip Storage server.
+IBM DB2 over the Distributed Relational Database Architecture (DRDA) on the Transmission Control Protocol (TCP): one row of a query is one Stream. A Receive Location runs its query and hands each row up, consuming it by its `accept` statement once the runtime has accepted it; a Send Location inserts the Stream as one column of one row. A technology of [xmip-core-transport](https://github.com/xmip-io/xmip-core-transport). A transport only: DB2 is never a Xmip Storage server.
 
 The transport is every SQL technology's, `transport::sql::SqlTransport`, over this crate's `Db2` wire (ADR-0044, amendment 2026-11-13): the query and its rows, the `accept` statement, the INSERT a send writes, the connections kept per server and database (`transport::Pool`), the settings. What is DB2's own is here: its dialect, the port 50000, the Transport Layer Security (TLS) a connection is guarded by, and DRDA, both halves (`accept_one` serves the far end). Rows are artifacts and this transport claims none of them (ADR-0024).
 
