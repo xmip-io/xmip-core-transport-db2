@@ -14,6 +14,7 @@
 
 use codec::cursor::Cursor;
 use codec::hex;
+use codec::writer::ByteWriter;
 use transport::error::{Result, TransportError, protocol_error};
 
 use crate::sqlca::{Endian, Sqlca};
@@ -125,9 +126,7 @@ pub fn encode(row: &[Option<String>]) -> Result<Vec<u8>> {
             .ok()
             .filter(|length| *length <= 0x7FFF)
             .ok_or_else(|| TransportError::permanent("a value longer than VARCHAR holds"))?;
-        out.push(0);
-        out.extend_from_slice(&length.to_be_bytes());
-        out.extend_from_slice(text.as_bytes());
+        out.byte(0).u16_be(length).bytes(text.as_bytes());
     }
     Ok(out)
 }
@@ -202,7 +201,7 @@ fn packed(cursor: &mut Cursor<'_>, precision: u8, scale: u8) -> Result<String> {
     }
     let sign = digits
         .pop()
-        .map_or(0, |nibble| u32::from(nibble) - u32::from('0'));
+        .map_or_default(|nibble| u32::from(nibble) - u32::from('0'));
     if digits.bytes().any(|digit| digit > b'9') {
         return Err(protocol_error(
             "a packed decimal with a nibble that is not a digit",

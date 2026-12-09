@@ -235,11 +235,12 @@ fn checked(reply: &Object) -> Result<()> {
     )))
 }
 
-/// What `ACCRDBRM` says of the server.
+/// What `ACCRDBRM` says of the server: Intel's byte order where it names
+/// no representation.
 fn opened(reply: &Object) -> Accessed {
     let text = |codepoint| reply.parameter(codepoint).map(|v| ebcdic::decode(&v));
     Accessed {
-        endian: text(TYPDEFNAM).map_or(Endian::Little, |name| Endian::of(&name)),
+        endian: text(TYPDEFNAM).map_or_default(|name| Endian::of(&name)),
         product: text(PRDID).unwrap_or_default(),
     }
 }

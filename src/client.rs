@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use codec::writer::ByteWriter;
 use transport::error::{Result, TransportError, protocol_error};
 use transport::pool::{Pooled, alive};
 use transport::{Login, socket};
@@ -46,6 +47,7 @@ pub struct QueryResult {
 
 /// One logged-in connection, kept between statements while the server
 /// keeps it open.
+#[derive(Debug)]
 pub struct Client {
     wire: Wire,
     package: Vec<u8>,
@@ -83,7 +85,7 @@ impl Client {
             PACKAGE.2
         );
         let mut package = named.into_bytes();
-        package.extend_from_slice(&SECTION.to_be_bytes());
+        package.u16_be(SECTION);
         Ok(Self {
             wire,
             package,
@@ -118,7 +120,7 @@ impl Client {
         );
         let chain = Chain::new()
             .request(&prepare)
-            .object(&statement(sql))
+            .object(&statement(sql)?)
             .request(&open);
         self.wire.send(&chain)?;
         let (mut columns, mut data, mut instance) = (Vec::new(), Vec::new(), None);
@@ -185,7 +187,7 @@ impl Client {
         );
         let chain = Chain::new()
             .request(&immediate)
-            .object(&statement(sql))
+            .object(&statement(sql)?)
             .request(&Object::new(RDBCMM, Vec::new()));
         self.wire.send(&chain)?;
         let mut touched = 0;

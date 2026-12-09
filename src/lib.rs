@@ -62,6 +62,8 @@
 #[cfg(feature = "default")]
 mod admission;
 #[cfg(feature = "default")]
+pub mod answer;
+#[cfg(feature = "default")]
 pub mod client;
 #[cfg(feature = "default")]
 pub mod codepoint;
@@ -94,9 +96,11 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 #[cfg(feature = "default")]
+pub use answer::{Answer, Event};
+#[cfg(feature = "default")]
 pub use client::{Client, QueryResult};
 #[cfg(feature = "default")]
-pub use session::{Answer, Event, Session};
+pub use session::Session;
 #[cfg(feature = "default")]
 use sql::{DB2, Dialect};
 #[cfg(feature = "default")]
@@ -118,7 +122,7 @@ pub type Db2Transport = SqlTransport<Db2>;
 
 /// DB2's wire: this crate's DRDA client, guarded by TLS where asked for.
 #[cfg(feature = "default")]
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Db2 {
     /// How a connection is guarded; in the clear where `None`.
     #[cfg(feature = "tls")]
@@ -440,11 +444,9 @@ mod tests {
         assert!(second.origin_uri.ends_with("/ORDERS/OUTBOX/BODY"));
         let binary = session.next_insert().expect("third").expect("one");
         assert_eq!(binary.bytes, [0xff, 0xfe], "a binary column, so BX'…'");
-        let error = accept_one(&far_end, &listener)
-            .err()
-            .expect("wrong password");
+        let error = accept_one(&far_end, &listener).expect_err("wrong password");
         assert!(error.message.contains("0x0f"), "{}", error.message);
-        let error = accept_one(&far_end, &listener).err().expect("wrong user");
+        let error = accept_one(&far_end, &listener).expect_err("wrong user");
         assert!(error.message.contains("\"nobody\""), "{}", error.message);
         let (bad_target, refused, nobody) = sender.join().expect("thread").expect("sending");
         assert!(!bad_target.expect_err("not a column").retryable);
@@ -612,15 +614,19 @@ mod tests {
             for answer in [offer, b"HTTP/1.1 400 Bad Request\r\n\r\n".to_vec()] {
                 let (mut stream, _) = listener.accept().expect("accept");
                 let mut sink = [0u8; 1024];
-                let _ = std::io::Read::read(&mut stream, &mut sink);
+                std::io::Read::read(&mut stream, &mut sink).expect("the server attributes");
                 std::io::Write::write_all(&mut stream, &answer).expect("write");
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the client may hang up on the answer; the drain only waits for it"
+                )]
                 let _ = std::io::Read::read(&mut stream, &mut sink);
             }
         });
         let near = Db2Transport::new(address, "ORDERS", "xmip")
             .with_password("secret")
             .timing_out_after(secs(2));
-        let error = near.connect().err().expect("mechanism 9 only");
+        let error = near.connect().expect_err("mechanism 9 only");
         assert!(!error.retryable);
         assert!(error.message.contains("USRIDPWD"), "{}", error.message);
         assert!(near.connect().is_err(), "not the protocol");
@@ -717,8 +723,7 @@ mod tests {
         let guarded = Db2::secured(tls::ClientSettings::native());
         let refused = guarded
             .presenting(drawn.as_bytes())
-            .err()
-            .expect("no certificate");
+            .expect_err("no certificate");
         assert!(!refused.message.contains(&drawn), "{refused}");
     }
 }

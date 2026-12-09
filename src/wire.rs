@@ -17,6 +17,7 @@
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 
+use codec::writer::ByteWriter;
 use transport::error::{Result, classify, protocol_error};
 
 use crate::ddm::{Object, objects};
@@ -116,25 +117,27 @@ impl Chain {
 fn frame(out: &mut Vec<u8>, format: u8, correlation: u16, payload: &[u8]) {
     let first = payload.len().min(SEGMENT - HEADER);
     let mut rest = &payload[first..];
-    out.extend_from_slice(&length(HEADER + first, !rest.is_empty()).to_be_bytes());
-    out.extend_from_slice(&[MAGIC, format]);
-    out.extend_from_slice(&correlation.to_be_bytes());
-    out.extend_from_slice(&payload[..first]);
+    out.u16_be(length(HEADER + first, !rest.is_empty()))
+        .byte(MAGIC)
+        .byte(format)
+        .u16_be(correlation)
+        .bytes(&payload[..first]);
     while !rest.is_empty() {
         let piece = rest.len().min(SEGMENT - SEGMENT_HEADER);
         let more = rest.len() > piece;
-        out.extend_from_slice(&length(SEGMENT_HEADER + piece, more).to_be_bytes());
-        out.extend_from_slice(&rest[..piece]);
+        out.u16_be(length(SEGMENT_HEADER + piece, more))
+            .bytes(&rest[..piece]);
         rest = &rest[piece..];
     }
 }
 
-/// A segment's length field: its length, or the continued mark.
+/// A segment's length field: its length, at most [`SEGMENT`] as `frame`
+/// cuts it, or the continued mark.
 fn length(carried: usize, continued: bool) -> u16 {
     if continued {
         return 0xFFFF;
     }
-    u16::try_from(carried).unwrap_or(u16::MAX)
+    u16::try_from(carried).expect("a segment should hold at most SEGMENT bytes, as frame cuts it")
 }
 
 /// One connection's two directions and the socket under them.
@@ -142,6 +145,16 @@ pub struct Wire {
     reader: BufReader<Box<dyn Read + Send>>,
     writer: Box<dyn Write + Send>,
     socket: TcpStream,
+}
+
+/// The socket; the two directions over it, plain or under TLS, have no
+/// `Debug` and are left out.
+impl std::fmt::Debug for Wire {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Wire")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Wire {

@@ -8,6 +8,7 @@
 //! extended, its length in four bytes.
 
 use codec::cursor::Cursor;
+use codec::writer::ByteWriter;
 use transport::error::{Result, protocol_error};
 
 /// The most an object's two-byte length says: what does not fit goes
@@ -76,25 +77,29 @@ impl Object {
     #[must_use]
     pub fn severity(&self) -> u16 {
         self.parameter(crate::codepoint::SVRCOD)
-            .and_then(|value| Some(u16::from_be_bytes(value.get(..2)?.try_into().ok()?)))
-            .unwrap_or(0)
+            .and_then(|value| value.first_chunk::<2>().copied())
+            .map_or_default(u16::from_be_bytes)
     }
 }
 
 /// `data` as an object of `codepoint`, appended to `out`, extended where
-/// two bytes cannot say its length.
+/// two bytes cannot say its length: in four bytes, or in eight, the widest
+/// DDM has, where four cannot.
 pub fn put(out: &mut Vec<u8>, codepoint: u16, data: &[u8]) {
     match u16::try_from(data.len() + HEADER) {
         Ok(length) if usize::from(length) <= MOST => {
-            out.extend_from_slice(&length.to_be_bytes());
-            out.extend_from_slice(&codepoint.to_be_bytes());
+            out.u16_be(length).u16_be(codepoint);
         }
-        _ => {
-            let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
-            out.extend_from_slice(&(EXTENDED | 8).to_be_bytes());
-            out.extend_from_slice(&codepoint.to_be_bytes());
-            out.extend_from_slice(&length.to_be_bytes());
-        }
+        _ => match u32::try_from(data.len()) {
+            Ok(length) => {
+                out.u16_be(EXTENDED | 0x8).u16_be(codepoint).u32_be(length);
+            }
+            Err(_) => {
+                out.u16_be(EXTENDED | 0xC)
+                    .u16_be(codepoint)
+                    .u64_be(data.len() as u64);
+            }
+        },
     }
     out.extend_from_slice(data);
 }

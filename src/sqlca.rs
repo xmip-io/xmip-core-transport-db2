@@ -10,6 +10,7 @@
 //! by `0xFF`; they are joined here with a comma.
 
 use codec::cursor::Cursor;
+use codec::writer::ByteWriter;
 use transport::error::{Result, TransportError};
 
 /// What a statement that returned nothing more says: no rows.
@@ -113,7 +114,9 @@ impl Sqlca {
         Ok(Some(area))
     }
 
-    /// This area as FD:OCA writes it, after the null indicator.
+    /// This area as FD:OCA writes it, after the null indicator. Its tokens
+    /// are cut at what their two-byte length says, a ceiling the length and
+    /// the bytes then agree on.
     #[must_use]
     pub fn encode(&self, endian: Endian) -> Vec<u8> {
         let mut out = vec![0];
@@ -129,8 +132,7 @@ impl Sqlca {
         out.extend_from_slice(&[b' '; 11]);
         for counted in [&b""[..], self.tokens.as_bytes(), b""] {
             let length = u16::try_from(counted.len()).unwrap_or(u16::MAX);
-            out.extend_from_slice(&length.to_be_bytes());
-            out.extend_from_slice(&counted[..usize::from(length)]);
+            out.u16_be(length).bytes(&counted[..usize::from(length)]);
         }
         out.push(0xFF);
         out

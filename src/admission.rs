@@ -59,7 +59,10 @@ pub fn admit(wire: &mut Wire, peer: SocketAddr, login: &Login) -> Result<Admitte
                         0x01
                     } else if admitted.user != login.user {
                         0x13
-                    } else if password != login.password {
+                    } else if !codec::constant_time::equal(
+                        password.as_bytes(),
+                        login.password.as_bytes(),
+                    ) {
                         0x0F
                     } else {
                         reply = reply.reply(REPLY, dss.correlation, &security(0, 0));
