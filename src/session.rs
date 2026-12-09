@@ -16,12 +16,12 @@ use std::time::Duration;
 
 use sql::{DB2, Verb};
 use transport::error::{Result, protocol_error};
-use transport::sql::{Answering, Column, Rows, next_insert, table};
+use transport::sql::{Answering, Column, Event, Rows, next_insert, table};
 use transport::{Login, Taken, socket};
 
 pub use crate::admission::SERVER_VERSION;
 use crate::admission::{admit, attributes};
-use crate::answer::{Answer, Event};
+use crate::answer::{Answer, Refused};
 use crate::codepoint::{
     CMDNSPRM, CNTQRY, CODPNT, ENDQRYRM, ENDUOWRM, EXCSAT, EXCSQLIMM, LMTBLKPRC, OPNQFLRM, OPNQRY,
     OPNQRYRM, PRPSQLSTT, QRYDSC, QRYDTA, QRYINSID, QRYNOPRM, QRYPRCTYP, RDBCMM, RDBRLLBCK, SQLCARD,
@@ -216,11 +216,11 @@ impl Session {
             EXCSQLIMM => {
                 let (answer, event) = self.answer(sql()?);
                 let area = match answer {
-                    Answer::Error {
+                    Answer::Error(Refused {
                         code,
                         state,
                         message,
-                    } => Sqlca::new(code, &state, &message),
+                    }) => Sqlca::new(code, &state, &message),
                     Answer::Complete(touched) => touched_area(touched),
                     Answer::Rows { .. } => touched_area(0),
                 };
@@ -229,11 +229,11 @@ impl Session {
             PRPSQLSTT => {
                 let (answer, event) = self.answer(sql()?);
                 let described = match &answer {
-                    Answer::Error {
+                    Answer::Error(Refused {
                         code,
                         state,
                         message,
-                    } => Sqlca::new(*code, state, message).encode(ENDIAN),
+                    }) => Sqlca::new(*code, state, message).encode(ENDIAN),
                     _ => vec![0xFF, 0xFF, 0, 0],
                 };
                 self.prepared = Some(answer);
@@ -269,11 +269,11 @@ impl Session {
     fn opened(&mut self) -> Result<Replies> {
         let (columns, rows) = match self.prepared.take() {
             Some(Answer::Rows { columns, rows }) => (columns, rows),
-            Some(Answer::Error {
+            Some(Answer::Error(Refused {
                 code,
                 state,
                 message,
-            }) => {
+            })) => {
                 return Ok(failed_open(&Sqlca::new(code, &state, &message)));
             }
             _ => return Ok(failed_open(&Sqlca::new(-517, "07005", "not a query"))),
@@ -335,11 +335,11 @@ impl Session {
                     )
                 }
                 None => (
-                    Answer::Error {
+                    Answer::Error(Refused {
                         code: -104,
                         state: "42601".to_string(),
                         message: "only INSERT INTO t (c) VALUES (...) is served here".to_string(),
-                    },
+                    }),
                     Event::Executed(sql.to_string()),
                 ),
             },

@@ -1,44 +1,15 @@
-//! What the far end answers a statement with, and what it reports the
-//! client did: the two the [`Session`](crate::Session) speaks in.
-
-use transport::Taken;
-use transport::sql::Inserted;
-
-use crate::row::Row;
-
-/// What the client did, as [`Session::next_event`](crate::Session::next_event)
-/// reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Event {
-    /// The client ran a SELECT; here it is.
-    Selected(String),
-    /// The client inserted one value; here is the Stream.
-    Inserted(Taken),
-    /// The client ran something else; here it is.
-    Executed(String),
-}
-
-impl Inserted for Event {
-    fn inserted(self) -> Option<Taken> {
-        match self {
-            Self::Inserted(arrived) => Some(arrived),
-            Self::Selected(_) | Self::Executed(_) => None,
-        }
-    }
-}
+//! What the far end answers a statement with: rows, done, or refused as
+//! Db2 refuses one. What it reports the client did is every SQL far end's
+//! (`transport::sql::Event`); the [`Session`](crate::Session) speaks in
+//! both.
 
 /// How a statement is answered.
+pub type Answer = transport::sql::Answer<Refused>;
+
+/// A statement refused: Db2's SQLCODE, its SQLSTATE and its message.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer {
-    Rows {
-        columns: Vec<String>,
-        rows: Vec<Row>,
-    },
-    /// Done, with this many rows touched.
-    Complete(u64),
-    Error {
-        code: i32,
-        state: String,
-        message: String,
-    },
+pub struct Refused {
+    pub code: i32,
+    pub state: String,
+    pub message: String,
 }

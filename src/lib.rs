@@ -102,7 +102,7 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 #[cfg(feature = "default")]
-pub use answer::{Answer, Event};
+pub use answer::{Answer, Refused};
 #[cfg(feature = "default")]
 pub use client::{Client, QueryResult};
 #[cfg(feature = "default")]
@@ -111,6 +111,8 @@ pub use session::Session;
 use sql::{DB2, Dialect};
 #[cfg(feature = "default")]
 use transport::error::{Result, protocol_error};
+#[cfg(feature = "default")]
+pub use transport::sql::Event;
 #[cfg(feature = "default")]
 use transport::sql::{Probe, Rows, SqlTransport};
 #[cfg(feature = "default")]
@@ -582,10 +584,12 @@ mod tests {
         let session = accept_one(&far_end, &listener)
             .expect("accepting")
             .answering(|sql| {
-                sql.starts_with("SELECT").then(|| Answer::Error {
-                    code: -204,
-                    state: "42704".into(),
-                    message: "DB2INST1.INBOX".into(),
+                sql.starts_with("SELECT").then(|| {
+                    Answer::Error(Refused {
+                        code: -204,
+                        state: "42704".into(),
+                        message: "DB2INST1.INBOX".into(),
+                    })
                 })
             });
         assert_eq!(session.serve().expect("served").len(), 1);
