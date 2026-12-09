@@ -215,20 +215,22 @@ fn float(bytes: &[u8], endian: Endian) -> String {
 /// a digit a nibble, the last nibble its sign.
 fn packed(cursor: &mut Cursor<'_>, precision: u8, scale: u8) -> Result<String> {
     let bytes = cursor.take((usize::from(precision) / 2).saturating_add(1))?;
-    let mut nibbles: Vec<u8> = bytes
+    // Every nibble but the last, which is the sign, read off the bytes as
+    // they lie.
+    let sign = bytes.last().map_or_default(|byte| byte & 0x0F);
+    let count = bytes.len().saturating_mul(2).saturating_sub(1);
+    let digits = bytes
         .iter()
         .flat_map(|byte| [byte >> 4, byte & 0x0F])
-        .collect();
-    let sign = nibbles.pop().unwrap_or_default();
-    let digits = nibbles
-        .iter()
-        .map(|nibble| char::from_digit(u32::from(*nibble), 10))
+        .take(count)
+        .map(|nibble| char::from_digit(u32::from(nibble), 10))
         .collect::<Option<String>>()
         .ok_or_else(|| protocol_error("a packed decimal with a nibble that is not a digit"))?;
     let point = digits.len().saturating_sub(usize::from(scale));
     let (whole, fraction) = digits.split_at(point);
     let whole = whole.trim_start_matches('0');
-    let mut text = String::new();
+    // The digits, a sign, a point and a lone zero at most.
+    let mut text = String::with_capacity(digits.len().saturating_add(3));
     if matches!(sign, 0x0B | 0x0D) {
         text.push('-');
     }

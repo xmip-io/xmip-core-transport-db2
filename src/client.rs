@@ -143,6 +143,9 @@ impl Client {
                 match object.codepoint {
                     OPNQRYRM => instance = Some(object.parameter(QRYINSID).unwrap_or_default()),
                     QRYDSC => columns.extend(describe(&object.data)?),
+                    // The first block is taken as it came; a later one is
+                    // copied after it.
+                    QRYDTA if data.is_empty() => data = object.data,
                     QRYDTA => data.extend(object.data),
                     _ => {}
                 }

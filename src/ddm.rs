@@ -38,7 +38,13 @@ impl Object {
     /// own, in order.
     #[must_use]
     pub fn of(codepoint: u16, parameters: &[(u16, &[u8])]) -> Self {
-        let mut data = Vec::new();
+        // Each parameter's header and value: what a two-byte length carries,
+        // which every parameter this crate sends is.
+        let whole = parameters
+            .iter()
+            .map(|(_, value)| HEADER.saturating_add(value.len()))
+            .fold(0usize, usize::saturating_add);
+        let mut data = Vec::with_capacity(whole);
         for (parameter, value) in parameters {
             put(&mut data, *parameter, value);
         }

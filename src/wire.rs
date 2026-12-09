@@ -103,7 +103,14 @@ impl Chain {
     /// # Errors
     /// Never in practice: each segment is cut to what its length counts.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
+        // Each DSS's header and object; a segment's own header past the
+        // first is added where the cut makes it.
+        let whole = self
+            .written
+            .iter()
+            .map(|(_, _, payload)| HEADER.saturating_add(payload.len()))
+            .fold(0usize, usize::saturating_add);
+        let mut out = Vec::with_capacity(whole);
         let mut written = self.written.iter().peekable();
         while let Some((kind, correlation, payload)) = written.next() {
             let next = written.peek();
@@ -245,13 +252,14 @@ impl Wire {
                 ));
             }
             let first = u16::from_be_bytes([header[0], header[1]]);
-            let mut payload = self.segment(first, HEADER, &mut total)?;
+            let mut payload = Vec::new();
+            self.segment(first, HEADER, &mut total, &mut payload)?;
             let mut continued = first & CONTINUED != 0;
             while continued {
                 let mut mark = [0u8; SEGMENT_HEADER];
                 self.exact(&mut mark, "a DSS segment header")?;
                 let next = u16::from_be_bytes(mark);
-                payload.extend(self.segment(next, SEGMENT_HEADER, &mut total)?);
+                self.segment(next, SEGMENT_HEADER, &mut total, &mut payload)?;
                 continued = next & CONTINUED != 0;
             }
             chain.push(Dss {
@@ -279,8 +287,15 @@ impl Wire {
         Ok(true)
     }
 
-    /// One segment's bytes past its header of `width`.
-    fn segment(&mut self, length: u16, width: usize, total: &mut usize) -> Result<Vec<u8>> {
+    /// One segment's bytes past its header of `width`, read in place at the
+    /// end of `payload`, the DSS the segments before it began.
+    fn segment(
+        &mut self,
+        length: u16,
+        width: usize,
+        total: &mut usize,
+        payload: &mut Vec<u8>,
+    ) -> Result<()> {
         let whole = if length & CONTINUED == 0 {
             usize::from(length)
         } else {
@@ -293,9 +308,10 @@ impl Wire {
             .checked_add(carried)
             .ok_or_else(|| protocol_error("a DSS chain past what this machine addresses"))?;
         net::ceiling::within(*total, net::MAX_BODY, "Xmip reads in one DSS chain")?;
-        let mut bytes = vec![0u8; carried];
-        self.exact(&mut bytes, "a DSS")?;
-        Ok(bytes)
+        let at = payload.len();
+        payload.resize(at.saturating_add(carried), 0);
+        let fresh = payload.get_mut(at..).unwrap_or_default();
+        self.exact(fresh, "a DSS")
     }
 
     fn exact(&mut self, into: &mut [u8], what: &str) -> Result<()> {
