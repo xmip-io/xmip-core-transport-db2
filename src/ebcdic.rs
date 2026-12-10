@@ -65,6 +65,10 @@ pub fn encode(text: &str) -> Result<Vec<u8>> {
 
 /// The text code page 500 `bytes` are.
 #[must_use]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a byte indexes the table of 256 whole: there is no index past its end"
+)]
 pub fn decode(bytes: &[u8]) -> String {
     bytes
         .iter()
@@ -75,6 +79,7 @@ pub fn decode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn every_latin1_character_round_trips_and_nothing_else_is_written() {
@@ -86,6 +91,6 @@ mod tests {
             [0xE2, 0xC1, 0xD4, 0xD7, 0xD3, 0xC5, 0x40, 0xF0, 0xF1, 0x4B]
         );
         assert_eq!(encode("é").expect("Latin-1"), [0x51]);
-        assert!(encode("€").is_err(), "not Latin-1");
+        assert_matches!(encode("€"), Err(_), "not Latin-1");
     }
 }

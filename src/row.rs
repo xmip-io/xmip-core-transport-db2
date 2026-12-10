@@ -14,6 +14,7 @@
 
 use codec::cursor::Cursor;
 use codec::hex;
+use codec::writer::ByteWriter;
 use transport::error::{Result, TransportError, protocol_error};
 
 use crate::sqlca::{Endian, Sqlca};
@@ -47,18 +48,21 @@ pub fn describe(data: &[u8]) -> Result<Vec<Described>> {
     let mut columns = Vec::new();
     while let Some(length) = cursor.peek() {
         let triplet = cursor.take(usize::from(length))?;
-        if triplet.len() < 3 {
+        // The length, the triplet's type and its identifier, then what it
+        // carries.
+        let Some((&[_, triplet_type, identifier], carried)) = triplet.split_first_chunk::<3>()
+        else {
             return Err(protocol_error(
                 "a descriptor triplet shorter than its header",
             ));
-        }
-        if triplet[1..3] != GROUP {
+        };
+        if [triplet_type, identifier] != GROUP {
             continue;
         }
-        for column in triplet[3..].as_chunks::<3>().0 {
+        for &[kind, high, low] in carried.as_chunks::<3>().0 {
             columns.push(Described {
-                kind: column[0],
-                length: [column[1], column[2]],
+                kind,
+                length: [high, low],
             });
         }
     }
@@ -70,8 +74,12 @@ pub fn describe(data: &[u8]) -> Result<Vec<Described>> {
 /// # Errors
 /// More columns than one triplet holds.
 pub fn descriptor(columns: usize) -> Result<Vec<u8>> {
-    let length = u8::try_from(3 + 3 * columns)
-        .map_err(|_| TransportError::permanent("more columns than one descriptor holds"))?;
+    // The triplet's header, then three bytes a column.
+    let length = columns
+        .checked_mul(3)
+        .and_then(|described| described.checked_add(3))
+        .and_then(|length| u8::try_from(length).ok())
+        .ok_or_else(|| TransportError::permanent("more columns than one descriptor holds"))?;
     let mut out = vec![length, GROUP[0], GROUP[1]];
     for _ in 0..columns {
         out.extend_from_slice(&[NULLABLE_VARMIX, 0x7F, 0xFF]);
@@ -125,9 +133,7 @@ pub fn encode(row: &[Option<String>]) -> Result<Vec<u8>> {
             .ok()
             .filter(|length| *length <= 0x7FFF)
             .ok_or_else(|| TransportError::permanent("a value longer than VARCHAR holds"))?;
-        out.push(0);
-        out.extend_from_slice(&length.to_be_bytes());
-        out.extend_from_slice(text.as_bytes());
+        out.byte(0).u16_be(length).bytes(text.as_bytes());
     }
     Ok(out)
 }
@@ -167,51 +173,64 @@ fn value(column: Described, cursor: &mut Cursor<'_>, endian: Endian) -> Result<O
 
 /// A signed integer of the bytes' width, in the server's order.
 fn integer(bytes: &[u8], endian: Endian) -> i64 {
-    let mut ordered = bytes.to_vec();
-    if endian == Endian::Little {
-        ordered.reverse();
-    }
-    let negative = ordered.first().is_some_and(|top| top & 0x80 != 0);
+    let little = endian == Endian::Little;
+    let top = if little { bytes.last() } else { bytes.first() };
+    let negative = top.is_some_and(|top| top & 0x80 != 0);
     let mut wide = [if negative { 0xFF } else { 0 }; 8];
-    let from = 8usize.saturating_sub(ordered.len());
-    wide[from..].copy_from_slice(&ordered[ordered.len().saturating_sub(8)..]);
+    // The low eight bytes, least significant first, right-aligned over the
+    // sign.
+    let slots = wide.iter_mut().rev();
+    if little {
+        slots.zip(bytes).for_each(|(slot, byte)| *slot = *byte);
+    } else {
+        slots
+            .zip(bytes.iter().rev())
+            .for_each(|(slot, byte)| *slot = *byte);
+    }
     i64::from_be_bytes(wide)
 }
 
 /// A floating-point number of four or eight bytes, in its shortest form.
 fn float(bytes: &[u8], endian: Endian) -> String {
-    let mut ordered = bytes.to_vec();
-    if endian == Endian::Little {
-        ordered.reverse();
+    let little = endian == Endian::Little;
+    if let Some(&eight) = bytes.as_array::<8>() {
+        let wide = if little {
+            f64::from_le_bytes(eight)
+        } else {
+            f64::from_be_bytes(eight)
+        };
+        return wide.to_string();
     }
-    match <[u8; 8]>::try_from(ordered.as_slice()) {
-        Ok(eight) => f64::from_be_bytes(eight).to_string(),
-        Err(_) => <[u8; 4]>::try_from(ordered.as_slice())
-            .map_or_default(|four| f32::from_be_bytes(four).to_string()),
-    }
+    bytes.as_array::<4>().map_or_default(|&four| {
+        let narrow = if little {
+            f32::from_le_bytes(four)
+        } else {
+            f32::from_be_bytes(four)
+        };
+        narrow.to_string()
+    })
 }
 
 /// A packed decimal of `precision` digits, `scale` of them after the point:
 /// a digit a nibble, the last nibble its sign.
 fn packed(cursor: &mut Cursor<'_>, precision: u8, scale: u8) -> Result<String> {
-    let bytes = cursor.take(usize::from(precision) / 2 + 1)?;
-    let mut digits = String::new();
-    for byte in bytes {
-        digits.push(char::from(b'0' + (byte >> 4)));
-        digits.push(char::from(b'0' + (byte & 0x0F)));
-    }
-    let sign = digits
-        .pop()
-        .map_or(0, |nibble| u32::from(nibble) - u32::from('0'));
-    if digits.bytes().any(|digit| digit > b'9') {
-        return Err(protocol_error(
-            "a packed decimal with a nibble that is not a digit",
-        ));
-    }
+    let bytes = cursor.take((usize::from(precision) / 2).saturating_add(1))?;
+    // Every nibble but the last, which is the sign, read off the bytes as
+    // they lie.
+    let sign = bytes.last().map_or_default(|byte| byte & 0x0F);
+    let count = bytes.len().saturating_mul(2).saturating_sub(1);
+    let digits = bytes
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0F])
+        .take(count)
+        .map(|nibble| char::from_digit(u32::from(nibble), 10))
+        .collect::<Option<String>>()
+        .ok_or_else(|| protocol_error("a packed decimal with a nibble that is not a digit"))?;
     let point = digits.len().saturating_sub(usize::from(scale));
     let (whole, fraction) = digits.split_at(point);
     let whole = whole.trim_start_matches('0');
-    let mut text = String::new();
+    // The digits, a sign, a point and a lone zero at most.
+    let mut text = String::with_capacity(digits.len().saturating_add(3));
     if matches!(sign, 0x0B | 0x0D) {
         text.push('-');
     }
@@ -224,8 +243,11 @@ fn packed(cursor: &mut Cursor<'_>, precision: u8, scale: u8) -> Result<String> {
 }
 
 fn utf8(bytes: &[u8]) -> Result<String> {
-    String::from_utf8(bytes.to_vec())
-        .map_err(|_| TransportError::permanent("a row value that is not UTF-8"))
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|error| {
+            TransportError::permanent(format!("a row value that is not UTF-8: {error}"))
+        })
 }
 
 #[cfg(test)]

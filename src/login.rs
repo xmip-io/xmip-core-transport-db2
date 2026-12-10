@@ -235,11 +235,12 @@ fn checked(reply: &Object) -> Result<()> {
     )))
 }
 
-/// What `ACCRDBRM` says of the server.
+/// What `ACCRDBRM` says of the server: Intel's byte order where it names
+/// no representation.
 fn opened(reply: &Object) -> Accessed {
     let text = |codepoint| reply.parameter(codepoint).map(|v| ebcdic::decode(&v));
     Accessed {
-        endian: text(TYPDEFNAM).map_or(Endian::Little, |name| Endian::of(&name)),
+        endian: text(TYPDEFNAM).map_or_default(|name| Endian::of(&name)),
         product: text(PRDID).unwrap_or_default(),
     }
 }
@@ -247,13 +248,14 @@ fn opened(reply: &Object) -> Accessed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_name_is_padded_and_the_answers_are_judged() {
         assert_eq!(padded("SAMPLE").expect("short"), "SAMPLE            ");
-        assert!(padded(&"D".repeat(19)).is_err());
+        assert_matches!(padded(&"D".repeat(19)), Err(_));
         let offered = Object::of(ACCSECRD, &[(SECMEC, &[0, 9, 0, 3])]);
-        assert!(mechanisms(&offered).is_ok());
+        assert_matches!(mechanisms(&offered), Ok(()));
         let refused = Object::of(ACCSECRD, &[(SECMEC, &[0, 9])]);
         assert!(
             mechanisms(&refused)

@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use codec::writer::ByteWriter;
 use transport::error::{Result, TransportError, protocol_error};
 use transport::pool::{Pooled, alive};
 use transport::{Login, socket};
@@ -46,6 +47,7 @@ pub struct QueryResult {
 
 /// One logged-in connection, kept between statements while the server
 /// keeps it open.
+#[derive(Debug)]
 pub struct Client {
     wire: Wire,
     package: Vec<u8>,
@@ -83,7 +85,7 @@ impl Client {
             PACKAGE.2
         );
         let mut package = named.into_bytes();
-        package.extend_from_slice(&SECTION.to_be_bytes());
+        package.u16_be(SECTION);
         Ok(Self {
             wire,
             package,
@@ -118,7 +120,7 @@ impl Client {
         );
         let chain = Chain::new()
             .request(&prepare)
-            .object(&statement(sql))
+            .object(&statement(sql)?)
             .request(&open);
         self.wire.send(&chain)?;
         let (mut columns, mut data, mut instance) = (Vec::new(), Vec::new(), None);
@@ -141,6 +143,9 @@ impl Client {
                 match object.codepoint {
                     OPNQRYRM => instance = Some(object.parameter(QRYINSID).unwrap_or_default()),
                     QRYDSC => columns.extend(describe(&object.data)?),
+                    // The first block is taken as it came; a later one is
+                    // copied after it.
+                    QRYDTA if data.is_empty() => data = object.data,
                     QRYDTA => data.extend(object.data),
                     _ => {}
                 }
@@ -185,7 +190,7 @@ impl Client {
         );
         let chain = Chain::new()
             .request(&immediate)
-            .object(&statement(sql))
+            .object(&statement(sql)?)
             .request(&Object::new(RDBCMM, Vec::new()));
         self.wire.send(&chain)?;
         let mut touched = 0;
@@ -256,9 +261,13 @@ pub fn failure(objects: &[Object], endian: Endian) -> Option<TransportError> {
         .iter()
         .filter(|object| matches!(object.codepoint, SQLCARD | SQLDARD));
     for object in areas {
-        let read = Sqlca::read(&mut codec::cursor::Cursor::new(&object.data), endian);
-        if let Some(failed) = read.ok().flatten().and_then(|area| area.error()) {
-            return Some(failed);
+        let failed = match Sqlca::read(&mut codec::cursor::Cursor::new(&object.data), endian) {
+            Ok(area) => area.and_then(|area| area.error()),
+            // An area that cannot be read is itself the failure.
+            Err(unread) => Some(unread),
+        };
+        if failed.is_some() {
+            return failed;
         }
     }
     let message = objects.iter().find(|object| object.severity() >= 8)?;
@@ -296,6 +305,7 @@ fn named(codepoint: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_failure_is_the_area_first_then_the_message() {
@@ -314,6 +324,8 @@ mod tests {
             alone.message
         );
         let fine = Object::new(SQLCARD, vec![0xFF]);
-        assert!(failure(&[fine], endian).is_none());
+        assert_matches!(failure(&[fine], endian), None);
+        let unread = failure(&[Object::new(SQLCARD, vec![0x00])], endian).expect("unreadable");
+        assert!(!unread.retryable, "{unread}");
     }
 }

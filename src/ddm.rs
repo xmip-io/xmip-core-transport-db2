@@ -8,7 +8,8 @@
 //! extended, its length in four bytes.
 
 use codec::cursor::Cursor;
-use transport::error::{Result, protocol_error};
+use codec::writer::ByteWriter;
+use transport::error::{Result, fitting, protocol_error};
 
 /// The most an object's two-byte length says: what does not fit goes
 /// extended.
@@ -37,7 +38,13 @@ impl Object {
     /// own, in order.
     #[must_use]
     pub fn of(codepoint: u16, parameters: &[(u16, &[u8])]) -> Self {
-        let mut data = Vec::new();
+        // Each parameter's header and value: what a two-byte length carries,
+        // which every parameter this crate sends is.
+        let whole = parameters
+            .iter()
+            .map(|(_, value)| HEADER.saturating_add(value.len()))
+            .fold(0usize, usize::saturating_add);
+        let mut data = Vec::with_capacity(whole);
         for (parameter, value) in parameters {
             put(&mut data, *parameter, value);
         }
@@ -47,7 +54,7 @@ impl Object {
     /// This object as it travels.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.data.len() + 2 * HEADER);
+        let mut out = Vec::with_capacity(self.data.len().saturating_add(2 * HEADER));
         put(&mut out, self.codepoint, &self.data);
         out
     }
@@ -76,25 +83,29 @@ impl Object {
     #[must_use]
     pub fn severity(&self) -> u16 {
         self.parameter(crate::codepoint::SVRCOD)
-            .and_then(|value| Some(u16::from_be_bytes(value.get(..2)?.try_into().ok()?)))
-            .unwrap_or(0)
+            .and_then(|value| value.first_chunk::<2>().copied())
+            .map_or_default(u16::from_be_bytes)
     }
 }
 
 /// `data` as an object of `codepoint`, appended to `out`, extended where
-/// two bytes cannot say its length.
+/// two bytes cannot say its length: in four bytes, or in eight, the widest
+/// DDM has, where four cannot.
 pub fn put(out: &mut Vec<u8>, codepoint: u16, data: &[u8]) {
-    match u16::try_from(data.len() + HEADER) {
+    match u16::try_from(data.len().saturating_add(HEADER)) {
         Ok(length) if usize::from(length) <= MOST => {
-            out.extend_from_slice(&length.to_be_bytes());
-            out.extend_from_slice(&codepoint.to_be_bytes());
+            out.u16_be(length).u16_be(codepoint);
         }
-        _ => {
-            let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
-            out.extend_from_slice(&(EXTENDED | 8).to_be_bytes());
-            out.extend_from_slice(&codepoint.to_be_bytes());
-            out.extend_from_slice(&length.to_be_bytes());
-        }
+        _ => match u32::try_from(data.len()) {
+            Ok(length) => {
+                out.u16_be(EXTENDED | 0x8).u16_be(codepoint).u32_be(length);
+            }
+            Err(_) => {
+                out.u16_be(EXTENDED | 0xC)
+                    .u16_be(codepoint)
+                    .u64_be(data.len() as u64);
+            }
+        },
     }
     out.extend_from_slice(data);
 }
@@ -122,8 +133,7 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<Object>> {
                     for byte in cursor.take(width)? {
                         carried = carried << 8 | u64::from(*byte);
                     }
-                    let carried = usize::try_from(carried)
-                        .map_err(|_| protocol_error("a DDM length past this machine"))?;
+                    let carried = fitting(carried, "a DDM length past this machine")?;
                     cursor.take(carried)?
                 }
                 _ => {
@@ -141,6 +151,7 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<Object>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn an_object_and_its_parameters_round_trip_short_and_extended() {
@@ -157,8 +168,8 @@ mod tests {
         assert_eq!(objects(&written).expect("extended"), [long]);
         let streamed = [&[0x80, 0x04, 0x24, 0x1B][..], &[1, 2, 3]].concat();
         assert_eq!(objects(&streamed).expect("to the end")[0].data, [1, 2, 3]);
-        assert!(objects(&[0, 2, 0, 0]).is_err(), "shorter than its header");
-        assert!(objects(&[0, 9, 0, 0, 1]).is_err(), "past the end");
+        assert_matches!(objects(&[0, 2, 0, 0]), Err(_), "shorter than its header");
+        assert_matches!(objects(&[0, 9, 0, 0, 1]), Err(_), "past the end");
     }
 
     #[test]

@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+// A wire parser: what a Party sends is read with checked arithmetic and
+// checked indexing (learn-rust-design.md rule 13).
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! Streams that arrive as rows of an IBM DB2 database. One row is one
 //! Stream: the last column of a configured query is what Xmip carries, the
@@ -62,6 +68,8 @@
 #[cfg(feature = "default")]
 mod admission;
 #[cfg(feature = "default")]
+pub mod answer;
+#[cfg(feature = "default")]
 pub mod client;
 #[cfg(feature = "default")]
 pub mod codepoint;
@@ -94,13 +102,17 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 #[cfg(feature = "default")]
+pub use answer::{Answer, Refused};
+#[cfg(feature = "default")]
 pub use client::{Client, QueryResult};
 #[cfg(feature = "default")]
-pub use session::{Answer, Event, Session};
+pub use session::Session;
 #[cfg(feature = "default")]
 use sql::{DB2, Dialect};
 #[cfg(feature = "default")]
 use transport::error::{Result, protocol_error};
+#[cfg(feature = "default")]
+pub use transport::sql::Event;
 #[cfg(feature = "default")]
 use transport::sql::{Probe, Rows, SqlTransport};
 #[cfg(feature = "default")]
@@ -118,7 +130,7 @@ pub type Db2Transport = SqlTransport<Db2>;
 
 /// DB2's wire: this crate's DRDA client, guarded by TLS where asked for.
 #[cfg(feature = "default")]
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Db2 {
     /// How a connection is guarded; in the clear where `None`.
     #[cfg(feature = "tls")]
@@ -383,7 +395,7 @@ mod tests {
             event,
             Event::Selected("SELECT id, kind, payload FROM inbox ORDER BY id".into())
         );
-        assert!(session.next_event().expect("ended").is_none());
+        assert_matches!(session.next_event().expect("ended"), None);
         let mut session = accept_one(&far_end, &listener)
             .expect("the text column")
             .with_table(&["ID", "PAYLOAD"], &[&[Some("43"), Some("fffe")]]);
@@ -439,11 +451,9 @@ mod tests {
         assert!(second.origin_uri.ends_with("/ORDERS/OUTBOX/BODY"));
         let binary = session.next_insert().expect("third").expect("one");
         assert_eq!(binary.bytes, [0xff, 0xfe], "a binary column, so BX'…'");
-        let error = accept_one(&far_end, &listener)
-            .err()
-            .expect("wrong password");
+        let error = accept_one(&far_end, &listener).expect_err("wrong password");
         assert!(error.message.contains("0x0f"), "{}", error.message);
-        let error = accept_one(&far_end, &listener).err().expect("wrong user");
+        let error = accept_one(&far_end, &listener).expect_err("wrong user");
         assert!(error.message.contains("\"nobody\""), "{}", error.message);
         let (bad_target, refused, nobody) = sender.join().expect("thread").expect("sending");
         assert!(!bad_target.expect_err("not a column").retryable);
@@ -573,10 +583,12 @@ mod tests {
         let session = accept_one(&far_end, &listener)
             .expect("accepting")
             .answering(|sql| {
-                sql.starts_with("SELECT").then(|| Answer::Error {
-                    code: -204,
-                    state: "42704".into(),
-                    message: "DB2INST1.INBOX".into(),
+                sql.starts_with("SELECT").then(|| {
+                    Answer::Error(Refused {
+                        code: -204,
+                        state: "42704".into(),
+                        message: "DB2INST1.INBOX".into(),
+                    })
                 })
             });
         assert_eq!(session.serve().expect("served").len(), 1);
@@ -606,23 +618,28 @@ mod tests {
         let offer = Chain::new()
             .reply(REPLY, 1, &Object::new(EXCSATRD, Vec::new()))
             .reply(REPLY, 2, &Object::of(ACCSECRD, &[(SECMEC, &[0, 9])]))
-            .encode();
+            .encode()
+            .expect("encoded");
         std::thread::spawn(move || {
             for answer in [offer, b"HTTP/1.1 400 Bad Request\r\n\r\n".to_vec()] {
                 let (mut stream, _) = listener.accept().expect("accept");
                 let mut sink = [0u8; 1024];
-                let _ = std::io::Read::read(&mut stream, &mut sink);
+                std::io::Read::read(&mut stream, &mut sink).expect("the server attributes");
                 std::io::Write::write_all(&mut stream, &answer).expect("write");
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the client may hang up on the answer; the drain only waits for it"
+                )]
                 let _ = std::io::Read::read(&mut stream, &mut sink);
             }
         });
         let near = Db2Transport::new(address, "ORDERS", "xmip")
             .with_password("secret")
             .timing_out_after(secs(2));
-        let error = near.connect().err().expect("mechanism 9 only");
+        let error = near.connect().expect_err("mechanism 9 only");
         assert!(!error.retryable);
         assert!(error.message.contains("USRIDPWD"), "{}", error.message);
-        assert!(near.connect().is_err(), "not the protocol");
+        assert_matches!(near.connect(), Err(_), "not the protocol");
     }
 
     #[test]
@@ -642,7 +659,7 @@ mod tests {
     fn the_loopback_returns_the_edge_and_sized_payloads_whole() {
         let pair = Db2Transport::loopback();
         for (name, payload) in edge_payloads().into_iter().chain(sized_payloads()) {
-            assert!(pair.refuses(&payload).is_none(), "{name}");
+            assert_matches!(pair.refuses(&payload), None, "{name}");
             let arrived = pair.round(&payload).expect(name);
             assert_eq!(arrived.bytes, payload, "{name}");
         }
@@ -709,15 +726,15 @@ mod tests {
         );
         assert!(!Db2::default().channel().is_protected());
         let drawn = transport::secured::Kept::drawn();
-        assert!(
-            Db2::default().presenting(drawn.as_bytes()).is_ok(),
+        assert_matches!(
+            Db2::default().presenting(drawn.as_bytes()),
+            Ok(_),
             "in the clear"
         );
         let guarded = Db2::secured(tls::ClientSettings::native());
         let refused = guarded
             .presenting(drawn.as_bytes())
-            .err()
-            .expect("no certificate");
+            .expect_err("no certificate");
         assert!(!refused.message.contains(&drawn), "{refused}");
     }
 }

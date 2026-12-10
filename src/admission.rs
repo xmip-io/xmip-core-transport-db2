@@ -22,9 +22,9 @@ pub const SERVER_VERSION: &str = "SQL11059";
 
 /// Who logged in, and to what.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Admitted {
-    pub user: String,
-    pub database: String,
+pub(crate) struct Admitted {
+    pub(crate) user: String,
+    pub(crate) database: String,
 }
 
 /// Answer the login of the client on `wire`, from `peer`, demanding
@@ -33,7 +33,7 @@ pub struct Admitted {
 /// # Errors
 /// Where the client did not speak DRDA, or gave another user, password or
 /// mechanism — which is told to the client before this returns.
-pub fn admit(wire: &mut Wire, peer: SocketAddr, login: &Login) -> Result<Admitted> {
+pub(crate) fn admit(wire: &mut Wire, peer: SocketAddr, login: &Login) -> Result<Admitted> {
     let mut admitted = Admitted::default();
     let mut reply = Chain::new();
     for dss in chain(wire, "the server attributes")? {
@@ -59,7 +59,10 @@ pub fn admit(wire: &mut Wire, peer: SocketAddr, login: &Login) -> Result<Admitte
                         0x01
                     } else if admitted.user != login.user {
                         0x13
-                    } else if password != login.password {
+                    } else if !codec::constant_time::equal(
+                        password.as_bytes(),
+                        login.password.as_bytes(),
+                    ) {
                         0x0F
                     } else {
                         reply = reply.reply(REPLY, dss.correlation, &security(0, 0));
@@ -89,7 +92,7 @@ pub fn admit(wire: &mut Wire, peer: SocketAddr, login: &Login) -> Result<Admitte
 ///
 /// # Errors
 /// Never in practice: every name is ASCII.
-pub fn attributes(asked: &Object) -> Result<Object> {
+pub(crate) fn attributes(asked: &Object) -> Result<Object> {
     let name = ebcdic::encode("xmip")?;
     let class = ebcdic::encode("QDB2/XMIP")?;
     let release = ebcdic::encode(SERVER_VERSION)?;

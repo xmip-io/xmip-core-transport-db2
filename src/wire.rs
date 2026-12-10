@@ -17,7 +17,8 @@
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 
-use transport::error::{Result, classify, protocol_error};
+use codec::writer::ByteWriter;
+use transport::error::{Result, classify, fitting, protocol_error};
 
 use crate::ddm::{Object, objects};
 
@@ -64,10 +65,14 @@ impl Chain {
         Self::default()
     }
 
-    /// A command, on the next correlator.
+    /// A command, on the next correlator; a chain never holds the 65 535
+    /// commands that would exhaust them.
     #[must_use]
     pub fn request(mut self, object: &Object) -> Self {
-        let next = self.written.last().map_or(1, |(_, last, _)| last + 1);
+        let next = self
+            .written
+            .last()
+            .map_or(1, |(_, last, _)| last.saturating_add(1));
         self.written.push((REQUEST, next, object.encode()));
         self
     }
@@ -94,11 +99,21 @@ impl Chain {
     }
 
     /// The chain as it travels.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (at, (kind, correlation, payload)) in self.written.iter().enumerate() {
-            let next = self.written.get(at + 1);
+    ///
+    /// # Errors
+    /// Never in practice: each segment is cut to what its length counts.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        // Each DSS's header and object; a segment's own header past the
+        // first is added where the cut makes it.
+        let whole = self
+            .written
+            .iter()
+            .map(|(_, _, payload)| HEADER.saturating_add(payload.len()))
+            .fold(0usize, usize::saturating_add);
+        let mut out = Vec::with_capacity(whole);
+        let mut written = self.written.iter().peekable();
+        while let Some((kind, correlation, payload)) = written.next() {
+            let next = written.peek();
             let mut format = *kind;
             if next.is_some() {
                 format |= CHAINED;
@@ -106,35 +121,50 @@ impl Chain {
             if next.is_some_and(|(_, following, _)| following == correlation) {
                 format |= SAME_CORRELATOR;
             }
-            frame(&mut out, format, *correlation, payload);
+            frame(&mut out, format, *correlation, payload)?;
         }
-        out
+        Ok(out)
     }
 }
 
 /// One DSS appended to `out`, cut into segments where it is long.
-fn frame(out: &mut Vec<u8>, format: u8, correlation: u16, payload: &[u8]) {
-    let first = payload.len().min(SEGMENT - HEADER);
-    let mut rest = &payload[first..];
-    out.extend_from_slice(&length(HEADER + first, !rest.is_empty()).to_be_bytes());
-    out.extend_from_slice(&[MAGIC, format]);
-    out.extend_from_slice(&correlation.to_be_bytes());
-    out.extend_from_slice(&payload[..first]);
+///
+/// # Errors
+/// A segment past what its two-byte length counts, which this cut never
+/// makes.
+fn frame(out: &mut Vec<u8>, format: u8, correlation: u16, payload: &[u8]) -> Result<()> {
+    let (first, mut rest) = payload
+        .split_at_checked(SEGMENT - HEADER)
+        .unwrap_or((payload, &[]));
+    out.u16_be(length(HEADER, first, !rest.is_empty())?)
+        .byte(MAGIC)
+        .byte(format)
+        .u16_be(correlation)
+        .bytes(first);
     while !rest.is_empty() {
-        let piece = rest.len().min(SEGMENT - SEGMENT_HEADER);
-        let more = rest.len() > piece;
-        out.extend_from_slice(&length(SEGMENT_HEADER + piece, more).to_be_bytes());
-        out.extend_from_slice(&rest[..piece]);
-        rest = &rest[piece..];
+        let (piece, after) = rest
+            .split_at_checked(SEGMENT - SEGMENT_HEADER)
+            .unwrap_or((rest, &[]));
+        out.u16_be(length(SEGMENT_HEADER, piece, !after.is_empty())?)
+            .bytes(piece);
+        rest = after;
     }
+    Ok(())
 }
 
-/// A segment's length field: its length, or the continued mark.
-fn length(carried: usize, continued: bool) -> u16 {
+/// A segment's length field: its header of `width` and `piece`, at most
+/// [`SEGMENT`] as `frame` cuts it, or the continued mark.
+///
+/// # Errors
+/// A segment past what the two bytes count.
+fn length(width: usize, piece: &[u8], continued: bool) -> Result<u16> {
     if continued {
-        return 0xFFFF;
+        return Ok(0xFFFF);
     }
-    u16::try_from(carried).unwrap_or(u16::MAX)
+    fitting(
+        width.saturating_add(piece.len()),
+        "a DSS segment past what its two-byte length counts",
+    )
 }
 
 /// One connection's two directions and the socket under them.
@@ -142,6 +172,16 @@ pub struct Wire {
     reader: BufReader<Box<dyn Read + Send>>,
     writer: Box<dyn Write + Send>,
     socket: TcpStream,
+}
+
+/// The socket; the two directions over it, plain or under TLS, have no
+/// `Debug` and are left out.
+impl std::fmt::Debug for Wire {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Wire")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Wire {
@@ -182,7 +222,7 @@ impl Wire {
     /// Where the connection broke.
     pub fn send(&mut self, chain: &Chain) -> Result<()> {
         self.writer
-            .write_all(&chain.encode())
+            .write_all(&chain.encode()?)
             .map_err(|e| classify("writing a DSS chain", &e))?;
         self.writer
             .flush()
@@ -212,13 +252,14 @@ impl Wire {
                 ));
             }
             let first = u16::from_be_bytes([header[0], header[1]]);
-            let mut payload = self.segment(first, HEADER, &mut total)?;
+            let mut payload = Vec::new();
+            self.segment(first, HEADER, &mut total, &mut payload)?;
             let mut continued = first & CONTINUED != 0;
             while continued {
                 let mut mark = [0u8; SEGMENT_HEADER];
                 self.exact(&mut mark, "a DSS segment header")?;
                 let next = u16::from_be_bytes(mark);
-                payload.extend(self.segment(next, SEGMENT_HEADER, &mut total)?);
+                self.segment(next, SEGMENT_HEADER, &mut total, &mut payload)?;
                 continued = next & CONTINUED != 0;
             }
             chain.push(Dss {
@@ -246,8 +287,15 @@ impl Wire {
         Ok(true)
     }
 
-    /// One segment's bytes past its header of `width`.
-    fn segment(&mut self, length: u16, width: usize, total: &mut usize) -> Result<Vec<u8>> {
+    /// One segment's bytes past its header of `width`, read in place at the
+    /// end of `payload`, the DSS the segments before it began.
+    fn segment(
+        &mut self,
+        length: u16,
+        width: usize,
+        total: &mut usize,
+        payload: &mut Vec<u8>,
+    ) -> Result<()> {
         let whole = if length & CONTINUED == 0 {
             usize::from(length)
         } else {
@@ -256,15 +304,14 @@ impl Wire {
         let carried = whole
             .checked_sub(width)
             .ok_or_else(|| protocol_error(format!("a DSS segment of {whole} bytes")))?;
-        *total += carried;
-        if *total > net::MAX_BODY {
-            return Err(protocol_error(
-                "a DSS chain past the ceiling a connection is read for",
-            ));
-        }
-        let mut bytes = vec![0u8; carried];
-        self.exact(&mut bytes, "a DSS")?;
-        Ok(bytes)
+        *total = total
+            .checked_add(carried)
+            .ok_or_else(|| protocol_error("a DSS chain past what this machine addresses"))?;
+        net::ceiling::within(*total, net::MAX_BODY, "Xmip reads in one DSS chain")?;
+        let at = payload.len();
+        payload.resize(at.saturating_add(carried), 0);
+        let fresh = payload.get_mut(at..).unwrap_or_default();
+        self.exact(fresh, "a DSS")
     }
 
     fn exact(&mut self, into: &mut [u8], what: &str) -> Result<()> {
@@ -287,7 +334,8 @@ mod tests {
             .request(&command)
             .object(&statement)
             .request(&commit)
-            .encode();
+            .encode()
+            .expect("encoded");
         assert_eq!(&written[..6], &[0, 11, 0xD0, 0x51, 0, 1], "chained, same");
         assert_eq!(&written[11..17], &[0, 11, 0xD0, 0x43, 0, 1], "chained");
         assert_eq!(&written[22..28], &[0, 10, 0xD0, 0x01, 0, 2], "the end");

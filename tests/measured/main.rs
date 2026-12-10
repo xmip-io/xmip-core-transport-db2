@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use transport::Configured;
 use transport::Transport;
+use transport::loopback::ends;
 use xcore::latency::Rounds;
 use xmip_core_transport_db2::{Db2Transport, Event, accept_one};
 
@@ -32,22 +33,18 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// The far end and the near end that logs in to it, both as `xmip`.
-fn ends() -> (Db2Transport, std::net::TcpListener, Db2Transport) {
-    let far_end = Db2Transport::new("127.0.0.1:0", "ORDERS", "xmip")
+/// An end at `server` that logs in as `xmip`: the far end and the near end
+/// alike ([`ends`]).
+fn end(server: &str) -> Db2Transport {
+    Db2Transport::new(server, "ORDERS", "xmip")
         .with_password("secret")
-        .timing_out_after(secs(5));
-    let (listener, address) = far_end.bind().expect("binding");
-    let near = Db2Transport::new(address, "ORDERS", "xmip")
-        .with_password("secret")
-        .timing_out_after(secs(5));
-    (far_end, listener, near)
+        .timing_out_after(secs(5))
 }
 
 #[test]
 fn a_thousand_inserts_take_a_millisecond_each_at_most() {
     const SENDS: usize = 1000;
-    let (far_end, listener, near) = ends();
+    let (far_end, listener, near) = ends(end, Db2Transport::bind).expect("binding");
     let sender = std::thread::spawn(move || {
         let mut rounds = Rounds::crossing(SEND_WAKES);
         for n in 0..SENDS {
@@ -67,7 +64,7 @@ fn a_thousand_inserts_take_a_millisecond_each_at_most() {
 #[test]
 fn a_thousand_receives_take_a_millisecond_each_at_most() {
     const RECEIVES: usize = 1000;
-    let (far_end, listener, near) = ends();
+    let (far_end, listener, near) = ends(end, Db2Transport::bind).expect("binding");
     let receiver = std::thread::spawn(move || {
         let mut rounds = Rounds::crossing(RECEIVE_WAKES);
         for _ in 0..RECEIVES {

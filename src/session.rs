@@ -16,11 +16,12 @@ use std::time::Duration;
 
 use sql::{DB2, Verb};
 use transport::error::{Result, protocol_error};
-use transport::sql::{Answering, Column, Inserted, Rows, next_insert, table};
+use transport::sql::{Answering, Column, Event, Rows, next_insert, table};
 use transport::{Login, Taken, socket};
 
 pub use crate::admission::SERVER_VERSION;
 use crate::admission::{admit, attributes};
+use crate::answer::{Answer, Refused};
 use crate::codepoint::{
     CMDNSPRM, CNTQRY, CODPNT, ENDQRYRM, ENDUOWRM, EXCSAT, EXCSQLIMM, LMTBLKPRC, OPNQFLRM, OPNQRY,
     OPNQRYRM, PRPSQLSTT, QRYDSC, QRYDTA, QRYINSID, QRYNOPRM, QRYPRCTYP, RDBCMM, RDBRLLBCK, SQLCARD,
@@ -39,42 +40,7 @@ const ENDIAN: Endian = Endian::Little;
 /// The replies to one command, each with the kind of DSS it travels in.
 type Replies = Vec<(u8, Object)>;
 
-/// What the client did, as [`Session::next_event`] reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Event {
-    /// The client ran a SELECT; here it is.
-    Selected(String),
-    /// The client inserted one value; here is the Stream.
-    Inserted(Taken),
-    /// The client ran something else; here it is.
-    Executed(String),
-}
-
-impl Inserted for Event {
-    fn inserted(self) -> Option<Taken> {
-        match self {
-            Self::Inserted(arrived) => Some(arrived),
-            Self::Selected(_) | Self::Executed(_) => None,
-        }
-    }
-}
-
-/// How a statement is answered.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer {
-    Rows {
-        columns: Vec<String>,
-        rows: Vec<Row>,
-    },
-    /// Done, with this many rows touched.
-    Complete(u64),
-    Error {
-        code: i32,
-        state: String,
-        message: String,
-    },
-}
-
+/// One client's connection at the far end, logged in.
 pub struct Session {
     wire: Wire,
     peer: SocketAddr,
@@ -88,6 +54,23 @@ pub struct Session {
     prepared: Option<Answer>,
     /// The rows of the open query not yet sent.
     open: Option<VecDeque<Row>>,
+}
+
+/// The closure that answers statements has no form to show.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("wire", &self.wire)
+            .field("peer", &self.peer)
+            .field("user", &self.user)
+            .field("database", &self.database)
+            .field("columns", &self.columns)
+            .field("rows", &self.rows)
+            .field("column", &self.column)
+            .field("prepared", &self.prepared)
+            .field("open", &self.open)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Session {
@@ -187,11 +170,13 @@ impl Session {
             };
             let mut reply = Chain::new();
             let mut event = None;
-            for (at, dss) in requests.iter().enumerate() {
+            let mut rest = requests.as_slice();
+            while let Some((dss, after)) = rest.split_first() {
+                rest = after;
                 let Some(command) = dss.objects.first().filter(|_| dss.kind != OBJECT) else {
                     continue;
                 };
-                let carried = requests[at + 1..]
+                let carried = after
                     .iter()
                     .take_while(|next| next.kind == OBJECT && next.correlation == dss.correlation)
                     .flat_map(|next| &next.objects)
@@ -231,11 +216,11 @@ impl Session {
             EXCSQLIMM => {
                 let (answer, event) = self.answer(sql()?);
                 let area = match answer {
-                    Answer::Error {
+                    Answer::Error(Refused {
                         code,
                         state,
                         message,
-                    } => Sqlca::new(code, &state, &message),
+                    }) => Sqlca::new(code, &state, &message),
                     Answer::Complete(touched) => touched_area(touched),
                     Answer::Rows { .. } => touched_area(0),
                 };
@@ -244,11 +229,11 @@ impl Session {
             PRPSQLSTT => {
                 let (answer, event) = self.answer(sql()?);
                 let described = match &answer {
-                    Answer::Error {
+                    Answer::Error(Refused {
                         code,
                         state,
                         message,
-                    } => Sqlca::new(*code, state, message).encode(ENDIAN),
+                    }) => Sqlca::new(*code, state, message).encode(ENDIAN),
                     _ => vec![0xFF, 0xFF, 0, 0],
                 };
                 self.prepared = Some(answer);
@@ -284,11 +269,11 @@ impl Session {
     fn opened(&mut self) -> Result<Replies> {
         let (columns, rows) = match self.prepared.take() {
             Some(Answer::Rows { columns, rows }) => (columns, rows),
-            Some(Answer::Error {
+            Some(Answer::Error(Refused {
                 code,
                 state,
                 message,
-            }) => {
+            })) => {
                 return Ok(failed_open(&Sqlca::new(code, &state, &message)));
             }
             _ => return Ok(failed_open(&Sqlca::new(-517, "07005", "not a query"))),
@@ -350,11 +335,11 @@ impl Session {
                     )
                 }
                 None => (
-                    Answer::Error {
+                    Answer::Error(Refused {
                         code: -104,
                         state: "42601".to_string(),
                         message: "only INSERT INTO t (c) VALUES (...) is served here".to_string(),
-                    },
+                    }),
                     Event::Executed(sql.to_string()),
                 ),
             },
@@ -379,6 +364,8 @@ fn card(area: &Sqlca) -> Object {
 /// Success, with `touched` rows.
 fn touched_area(touched: u64) -> Sqlca {
     let mut area = Sqlca::new(0, "00000", "");
+    // A ceiling: past what the area's four bytes count, it says the most
+    // they can.
     area.errd[2] = i32::try_from(touched).unwrap_or(i32::MAX);
     area
 }
