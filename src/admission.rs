@@ -5,8 +5,8 @@
 
 use std::net::SocketAddr;
 
-use transport::Login;
 use transport::error::{Result, TransportError, protocol_error};
+use transport::{Login, Zeroizing};
 
 use crate::codepoint::{
     ACCRDB, ACCRDBRM, ACCSEC, ACCSECRD, EXCSAT, EXCSATRD, MGRLVLLS, PASSWORD, PRDID, RDBNAM,
@@ -53,7 +53,7 @@ pub(crate) fn admit(wire: &mut Wire, peer: SocketAddr, login: &Login) -> Result<
                 SECCHK => {
                     let text = |codepoint| object.parameter(codepoint).map(|v| ebcdic::decode(&v));
                     admitted.user = text(USRID).unwrap_or_default();
-                    let password = text(PASSWORD).unwrap_or_default();
+                    let password = Zeroizing::new(text(PASSWORD).unwrap_or_default());
                     let mechanism = object.parameter(SECMEC).unwrap_or_default();
                     let code = if mechanism != USRIDPWD.to_be_bytes() {
                         0x01

@@ -22,8 +22,8 @@
 //! named in ASCII. Both are what a pure-protocol DB2 client tested against
 //! DB2 for Linux, UNIX and Windows sends.
 
-use transport::Login;
 use transport::error::{Result, TransportError, protocol_error};
+use transport::{Login, Zeroizing};
 
 use crate::codepoint::{
     ACCRDB, ACCRDBRM, ACCSEC, ACCSECRD, AGENT, CCSIDDBC, CCSIDMBC, CCSIDMGR, CCSIDSBC, CMNTCPIP,
@@ -128,7 +128,7 @@ pub fn log_in(wire: &mut Wire, database: &str, login: &Login) -> Result<Accessed
     }
     judged(&answered, Endian::default())?;
     let user = ebcdic::encode(&login.user)?;
-    let password = ebcdic::encode(&login.password)?;
+    let password = Zeroizing::new(ebcdic::encode(&login.password)?);
     let check = Object::of(
         SECCHK,
         &[
