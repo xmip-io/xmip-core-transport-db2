@@ -41,7 +41,8 @@ The payload column holds bytes unless the Location declares otherwise (ADR-0038)
 | `database` | both | required | the database logged in to, and a target's where it names none |
 | `user` | both | required | the user logged in as |
 | `query` | receive | `SELECT id, payload FROM inbox ORDER BY id` | the SELECT a receive runs, row name first and Stream last |
-| `accept` | receive | optional | the statement consuming a row once its cycle accepted it |
+| `accept` | receive | required unless `query_consumes` | the statement consuming a row once its cycle accepted it |
+| `query_consumes` | receive | `false` | the query consumes the rows it reads, so no `accept` is needed |
 | `column` | both | `binary` | what the payload column holds, `binary` or `text` |
 | `encoding` | both | `utf-8` | the Unicode form of a text column's Stream |
 | `timeout` | both | optional | the wait on a server stopped mid-answer, unbounded by default |

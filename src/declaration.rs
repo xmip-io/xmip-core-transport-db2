@@ -5,7 +5,7 @@
 //! TLS is declared here, read by `configured::wire`.
 
 use transport::TLS_NAME;
-use transport::sql::accept::ACCEPT;
+use transport::sql::accept::{ACCEPT, QUERY_CONSUMES};
 use transport::sql::{COLUMN, DATABASE, ENCODING, QUERY, TIMEOUT, TLS, USER};
 use xcore::settings::{Applies, Fixed, Kind, Presence, Setting, Settings};
 
@@ -18,6 +18,7 @@ pub const SETTINGS: &Settings = &Settings {
         USER,
         QUERY,
         ACCEPT,
+        QUERY_CONSUMES,
         COLUMN,
         ENCODING,
         TIMEOUT,

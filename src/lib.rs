@@ -279,6 +279,7 @@ mod tests {
         let receiving = [
             given("database", "ORDERS"),
             given("user", "xmip"),
+            given("accept", "DELETE FROM inbox WHERE id = ?"),
             given("timeout", "2s"),
         ];
         let built = Db2Transport::open("db:50000", Applies::Receive, &receiving).expect("built");
