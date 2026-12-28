@@ -1,12 +1,13 @@
 //! The far end's side of the login: the server attributes, the security
-//! mechanism, the check of one expected user and password, and the
-//! database opened — what [`crate::login`] asks, answered as a DB2 server
-//! on Intel answers it.
+//! mechanism, the user and password asked of the check the far end was
+//! handed (`net::login::Check`), and the database opened — what
+//! [`crate::login`] asks, answered as a DB2 server on Intel answers it.
 
 use std::net::SocketAddr;
 
+use net::login::{Check, Offer, Offered};
+use transport::Zeroizing;
 use transport::error::{Result, TransportError, protocol_error};
-use transport::{Login, Zeroizing};
 
 use crate::codepoint::{
     ACCRDB, ACCRDBRM, ACCSEC, ACCSECRD, EXCSAT, EXCSATRD, MGRLVLLS, PASSWORD, PRDID, RDBNAM,
@@ -27,13 +28,20 @@ pub(crate) struct Admitted {
     pub(crate) database: String,
 }
 
-/// Answer the login of the client on `wire`, from `peer`, demanding
-/// `login`.
+/// The security check code of a mechanism this far end does not check.
+const NOT_SUPPORTED: u8 = 0x01;
+/// The security check code of a login `check` does not admit, whether its
+/// user or its password is wrong: the client is not told which.
+const NOT_ADMITTED: u8 = 0x0F;
+
+/// Answer the login of the client on `wire`, from `peer`, admitted where
+/// `check` says so.
 ///
 /// # Errors
-/// Where the client did not speak DRDA, or gave another user, password or
-/// mechanism — which is told to the client before this returns.
-pub(crate) fn admit(wire: &mut Wire, peer: SocketAddr, login: &Login) -> Result<Admitted> {
+/// Where the client did not speak DRDA, gave another mechanism, or a user
+/// and password `check` does not admit — which is told to the client
+/// before this returns.
+pub(crate) fn admit(wire: &mut Wire, peer: SocketAddr, check: &Check) -> Result<Admitted> {
     let mut admitted = Admitted::default();
     let mut reply = Chain::new();
     for dss in chain(wire, "the server attributes")? {
@@ -56,14 +64,12 @@ pub(crate) fn admit(wire: &mut Wire, peer: SocketAddr, login: &Login) -> Result<
                     let password = Zeroizing::new(text(PASSWORD).unwrap_or_default());
                     let mechanism = object.parameter(SECMEC).unwrap_or_default();
                     let code = if mechanism != USRIDPWD.to_be_bytes() {
-                        0x01
-                    } else if admitted.user != login.user {
-                        0x13
-                    } else if !codec::constant_time::equal(
-                        password.as_bytes(),
-                        login.password.as_bytes(),
-                    ) {
-                        0x0F
+                        NOT_SUPPORTED
+                    } else if !check(&Offer::Password(Offered {
+                        user: &admitted.user,
+                        secret: &password,
+                    })) {
+                        NOT_ADMITTED
                     } else {
                         reply = reply.reply(REPLY, dss.correlation, &security(0, 0));
                         continue;

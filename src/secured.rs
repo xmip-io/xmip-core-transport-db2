@@ -11,9 +11,10 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+use net::login::Check;
 use tls::duplex::split;
 use transport::error::{Result, classify};
-use transport::{Login, socket};
+use transport::socket;
 
 use crate::session::Session;
 use crate::wire::Wire;
@@ -48,7 +49,7 @@ pub fn wire(
 /// As [`Session::accept`], and where the handshake failed.
 pub fn accept(
     listener: &TcpListener,
-    login: &Login,
+    check: &Check,
     timeout: Option<Duration>,
     config: &Arc<tls::ServerConfig>,
 ) -> Result<Session> {
@@ -56,7 +57,7 @@ pub fn accept(
     let under = clone(&socket)?;
     let halves = split(tls::server(socket, Arc::clone(config))?)?;
     let wire = Wire::new(Box::new(halves.reading), Box::new(halves.writing), under);
-    Session::over(wire, peer, login)
+    Session::over(wire, peer, check)
 }
 
 fn clone(socket: &TcpStream) -> Result<TcpStream> {

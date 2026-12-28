@@ -223,7 +223,8 @@ fn checked(reply: &Object) -> Result<()> {
         0 => return Ok(()),
         0x01 => "the security mechanism is not supported",
         0x0E => "the password expired",
-        0x0F => "the password is invalid",
+        // What a server that does not say which was wrong answers too.
+        0x0F => "the user ID or the password is invalid",
         0x10 => "the password is missing",
         0x12 => "the user ID is missing",
         0x13 => "the user ID is invalid",

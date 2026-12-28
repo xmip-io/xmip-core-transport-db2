@@ -14,10 +14,11 @@ use std::collections::VecDeque;
 use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
 
+use net::login::Check;
 use sql::{DB2, Verb};
 use transport::error::{Result, protocol_error};
 use transport::sql::{Answering, Column, Event, Rows, next_insert, table};
-use transport::{Login, Taken, socket};
+use transport::{Taken, socket};
 
 pub use crate::admission::SERVER_VERSION;
 use crate::admission::{admit, attributes};
@@ -74,28 +75,28 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// Accept one client on `listener` and log it in, demanding `login`'s
-    /// user and password.
+    /// Accept one client on `listener` and log it in where `check` admits
+    /// its user and password.
     ///
     /// # Errors
     /// Where the connection could not be accepted, the client did not
-    /// speak DRDA, or gave another user or password — which is told to the
-    /// client before this returns.
+    /// speak DRDA, or gave a user and password `check` does not admit —
+    /// which is told to the client before this returns.
     pub fn accept(
         listener: &TcpListener,
-        login: &Login,
+        check: &Check,
         timeout: Option<Duration>,
     ) -> Result<Self> {
         let (stream, peer) = socket::accept_tcp(listener, timeout)?;
-        Self::over(Wire::plain(stream)?, peer, login)
+        Self::over(Wire::plain(stream)?, peer, check)
     }
 
-    /// Log in the client on `wire`, from `peer`, demanding `login`.
+    /// Log in the client on `wire`, from `peer`, where `check` admits it.
     ///
     /// # Errors
     /// As [`Session::accept`].
-    pub fn over(mut wire: Wire, peer: SocketAddr, login: &Login) -> Result<Self> {
-        let admitted = admit(&mut wire, peer, login)?;
+    pub fn over(mut wire: Wire, peer: SocketAddr, check: &Check) -> Result<Self> {
+        let admitted = admit(&mut wire, peer, check)?;
         Ok(Self {
             wire,
             peer,

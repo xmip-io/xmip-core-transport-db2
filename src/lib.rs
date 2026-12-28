@@ -238,14 +238,16 @@ impl transport::sql::Wire for Db2 {
     }
 }
 
-/// Accept one client on a listener `transport` bound, demanding its user
-/// and password.
+/// Accept one client on a listener `transport` bound, admitting its user
+/// and password alone.
 ///
 /// # Errors
 /// Where the connection could not be accepted or the login failed.
 #[cfg(feature = "default")]
 pub fn accept_one(transport: &Db2Transport, listener: &TcpListener) -> Result<Session> {
-    Session::accept(listener, transport.login(), transport.timeout())
+    let login = transport.login();
+    let check = net::login::only(login.user.clone(), login.password.as_str());
+    Session::accept(listener, &check, transport.timeout())
         .map(|session| session.holding(transport.column()))
 }
 
@@ -465,11 +467,7 @@ mod tests {
             refused.message
         );
         let nobody = nobody.expect_err("wrong user");
-        assert!(
-            nobody.message.contains("user ID is invalid"),
-            "{}",
-            nobody.message
-        );
+        assert_eq!(nobody, refused, "an unknown user is not told apart");
         assert!(far_end.claims().is_some(), "rows are artifacts");
         assert_eq!(far_end.name(), "db2");
         assert_eq!(far_end.directions(), Directions::BOTH);
@@ -702,8 +700,8 @@ mod tests {
                 tls::ClientSettings::trusting(Arc::new(client)).named("localhost"),
             ));
         let sender = std::thread::spawn(move || near.send("INBOX/PAYLOAD", b"UNB+UNOC"));
-        let login = Login::new("xmip", "secret");
-        let mut session = secured::accept(&listener, &login, Some(secs(5)), &Arc::new(server))
+        let check = net::login::only("xmip", "secret");
+        let mut session = secured::accept(&listener, &check, Some(secs(5)), &Arc::new(server))
             .expect("a guarded login");
         let taken = session.next_insert().expect("insert").expect("one");
         assert_eq!(taken.bytes, b"UNB+UNOC");
